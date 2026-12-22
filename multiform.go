@@ -4,6 +4,7 @@ package ginput
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -181,6 +182,8 @@ type MultiForm struct {
 	statusColor   Color
 	hasStatus     bool
 	statusClearAt time.Time
+	statusInvalid bool // statusMsg comes from a ValidationError
+	statusDrawn   bool // the status rows exist on screen
 
 	// global key event handlers
 	fnHandlers   map[int]func(map[string]map[string]string) error
@@ -262,6 +265,7 @@ func (mf *MultiForm) WithStatusColor(c Color) *MultiForm {
 // auto-clears after that many seconds. Safe to call from any callback.
 func (mf *MultiForm) SetStatus(msg string, clearAfterSecs int) {
 	mf.statusMsg = msg
+	mf.statusInvalid = false
 	mf.hasStatus = true
 	if clearAfterSecs > 0 {
 		mf.statusClearAt = time.Now().Add(time.Duration(clearAfterSecs) * time.Second)
@@ -273,6 +277,7 @@ func (mf *MultiForm) SetStatus(msg string, clearAfterSecs int) {
 // ClearStatus clears the status line message immediately.
 func (mf *MultiForm) ClearStatus() {
 	mf.statusMsg = ""
+	mf.statusInvalid = false
 	mf.statusClearAt = time.Time{}
 }
 
@@ -298,7 +303,9 @@ func (mf *MultiForm) WithSubmitFn(n int) *MultiForm {
 
 // OnSubmit registers a callback called when the form is submitted.
 // fn receives the full results map (page key → field key → value).
-// A non-nil return exits Read with that error.
+// If it returns a ValidationError (see Invalid and InvalidPage), the form stays
+// open with all its values so that the user can correct them. Any other non-nil
+// error exits Read with that error.
 // Returns the same *MultiForm for chaining.
 func (mf *MultiForm) OnSubmit(fn func(map[string]map[string]string) error) *MultiForm {
 	mf.onSubmit = fn
@@ -314,7 +321,8 @@ func (mf *MultiForm) OnPageChange(fn func(pageKey string, values map[string]map[
 }
 
 // WithStayOnForm enables stay-on-form mode: the form stays active after each
-// submit and exits only on Ctrl-C, Ctrl-D, or a non-nil OnSubmit error.
+// submit and exits only on Ctrl-C, Ctrl-D, or an OnSubmit error other than a
+// ValidationError.
 // Returns the same *MultiForm for chaining.
 func (mf *MultiForm) WithStayOnForm() *MultiForm {
 	mf.stayOnForm = true
@@ -495,6 +503,13 @@ func (mf *MultiForm) updateStatusLine(w *bufio.Writer, p *Page, activeFieldIdx i
 		return
 	}
 	curRow := mf.fieldRow(activeFieldIdx)
+	if !mf.statusDrawn {
+		// First message in a form drawn without a status area: add its rows,
+		// scrolling the terminal if the form is at the bottom.
+		below := mf.totalRowsFixed() - mf.statusExtraLines() - curRow
+		fmt.Fprintf(w, "\033[%dB\r\n\r\n\033[%dA", below, below+2)
+		mf.statusDrawn = true
+	}
 	// Status is always at: globalHeader + maxPHLines + maxFields + footerExtra + 1
 	statusRow := mf.globalHeaderLines() + mf.maxPHLines + mf.maxFields + mf.footerExtraLines() + 1
 	dist := statusRow - curRow
@@ -555,6 +570,7 @@ func (mf *MultiForm) renderPage(w *bufio.Writer, p *Page) {
 		fmt.Fprint(w, "\r\n")
 	}
 	// Status.
+	mf.statusDrawn = mf.hasStatus
 	if mf.hasStatus {
 		fmt.Fprint(w, "\r\n")
 		mf.printStatusContent(w)
@@ -564,8 +580,8 @@ func (mf *MultiForm) renderPage(w *bufio.Writer, p *Page) {
 
 // clearAndRenderPage redraws only the variable area (page-header + fields)
 // for newPage without touching the global header, footer, or status line.
-// Returns the index of the first active field on the new page.
-func (mf *MultiForm) clearAndRenderPage(w *bufio.Writer, newPage *Page, activeFieldIdx int) int {
+// The cursor moves from row activeFieldIdx to the field target of newPage.
+func (mf *MultiForm) clearAndRenderPage(w *bufio.Writer, newPage *Page, activeFieldIdx, target int) {
 	// Move cursor up to the start of the variable area (first row after the
 	// global header).
 	curRow := mf.fieldRow(activeFieldIdx)
@@ -598,15 +614,39 @@ func (mf *MultiForm) clearAndRenderPage(w *bufio.Writer, newPage *Page, activeFi
 	}
 
 	// Cursor is now at fieldRow(maxFields) = first row of footer.
-	// Move up to the first active field.
-	target := newPage.form.firstActive()
+	// Move up to the target field.
 	distUp := mf.maxFields - target
 	if distUp > 0 {
 		fmt.Fprintf(w, "\033[%dA", distUp)
 	}
 	fmt.Fprint(w, "\r")
 	newPage.form.entries[target].field.fieldRender(w)
-	return target
+}
+
+// findInvalid returns the page and field to focus for a rejected submit. It
+// falls back to the current position if the error does not name a valid one.
+func (mf *MultiForm) findInvalid(invalid *ValidationError, activePage, activeField int) (page, field int) {
+	if invalid.Page != "" {
+		for i, p := range mf.pages {
+			if p.key != invalid.Page {
+				continue
+			}
+			if idx := p.form.fieldIndex(invalid.Field); idx >= 0 {
+				return i, idx
+			}
+			if invalid.Field == "" || i != activePage {
+				return i, p.form.firstActive()
+			}
+		}
+		return activePage, activeField
+	}
+	for i := range mf.pages {
+		pageIdx := (activePage + i) % len(mf.pages) // current page first
+		if idx := mf.pages[pageIdx].form.fieldIndex(invalid.Field); idx >= 0 {
+			return pageIdx, idx
+		}
+	}
+	return activePage, activeField
 }
 
 // ── Read ──────────────────────────────────────────────────────────────────────
@@ -737,19 +777,20 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		}
 	}
 
-	// switchPage moves to the page at index newIdx, redrawing only the
-	// variable area so the global header, footer, and status stay put.
-	switchPage := func(newIdx int) {
+	// moveTo redraws the page at index newIdx and focuses one of its fields,
+	// firing the focus callbacks and, if pageChanged, onPageChange. Only the
+	// variable area is redrawn, so the global header, footer, and status stay put.
+	moveTo := func(newIdx, newField int, pageChanged bool) {
 		oldPage := mf.pages[activePage]
 		// fire onExit on active field of current page
 		if e := oldPage.form.entries[activeField]; e.onExit != nil {
 			e.onExit(e.key, oldPage.form.collect())
 		}
-		newPage := mf.pages[newIdx]
-		activeField = mf.clearAndRenderPage(w, newPage, activeField)
+		mf.clearAndRenderPage(w, mf.pages[newIdx], activeField, newField)
+		activeField = newField
 		activePage = newIdx
 		p = mf.pages[activePage]
-		if mf.onPageChange != nil {
+		if pageChanged && mf.onPageChange != nil {
 			mf.onPageChange(p.key, mf.collectAll())
 			mf.updateStatusLine(w, p, activeField)
 		}
@@ -758,6 +799,75 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 			e.onEnter(e.key, p.form.collect())
 			mf.updateStatusLine(w, p, activeField)
 		}
+	}
+
+	// switchPage moves to the first field of the page at index newIdx.
+	switchPage := func(newIdx int) {
+		moveTo(newIdx, mf.pages[newIdx].form.firstActive(), true)
+	}
+
+	// showInvalid keeps the form open after a rejected submit: it redraws the
+	// page with its current values, focuses the invalid field, and shows the
+	// message.
+	showInvalid := func(invalid *ValidationError) {
+		page, field := mf.findInvalid(invalid, activePage, activeField)
+		if page == activePage && field == activeField {
+			mf.clearAndRenderPage(w, p, activeField, field)
+		} else {
+			moveTo(page, field, page != activePage)
+		}
+		// Last, so that a hint set by a callback does not hide the message.
+		if invalid.Message != "" {
+			mf.SetStatus(invalid.Message, 0)
+			mf.statusInvalid = true
+		}
+		mf.updateStatusLine(w, p, activeField)
+		p.form.entries[activeField].field.fieldRender(w) // reflect any SetValue from OnEnter
+	}
+
+	// submit handles a submit request. If done is false the form stays open.
+	submit := func() (done bool, results map[string]map[string]string, err error) {
+		defer w.Flush()
+		if mf.statusInvalid { // the previous complaint no longer applies
+			mf.ClearStatus()
+			mf.updateStatusLine(w, p, activeField)
+			w.Flush()
+		}
+		results = mf.collectAll()
+		if mf.onSubmit != nil {
+			if err := mf.onSubmit(results); err != nil {
+				var invalid *ValidationError
+				if errors.As(err, &invalid) {
+					showInvalid(invalid)
+					return false, nil, nil
+				}
+				return true, nil, err
+			}
+		}
+		if mf.stayOnForm {
+			// Reset all fields and go to the focus page/field.
+			for _, pg := range mf.pages {
+				for _, e := range pg.form.entries {
+					e.field.fieldInit()
+				}
+			}
+			targetPage := 0
+			for i, pg := range mf.pages {
+				if pg.key == mf.focusPageKey {
+					targetPage = i
+					break
+				}
+			}
+			targetForm := mf.pages[targetPage].form
+			targetField := targetForm.fieldIndex(mf.focusFieldKey)
+			if targetField < 0 {
+				targetField = targetForm.firstActive()
+			}
+			moveTo(targetPage, targetField, true)
+			return false, nil, nil
+		}
+		finalRender()
+		return true, results, nil
 	}
 
 	for {
@@ -832,47 +942,10 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 
 		// Non-Enter submit trigger.
 		if !isEnterSubmit() && matchesSubmit(msg.data) {
-			results := mf.collectAll()
-			if mf.onSubmit != nil {
-				if err := mf.onSubmit(results); err != nil {
-					w.Flush()
-					return nil, err
-				}
+			if done, results, err := submit(); done {
+				return results, err
 			}
-			if mf.stayOnForm {
-				// Reset all fields and go to focus page/field.
-				for _, pg := range mf.pages {
-					for _, e := range pg.form.entries {
-						e.field.fieldInit()
-					}
-				}
-				targetPage := 0
-				if mf.focusPageKey != "" {
-					for i, pg := range mf.pages {
-						if pg.key == mf.focusPageKey {
-							targetPage = i
-							break
-						}
-					}
-				}
-				switchPage(targetPage)
-				if mf.focusFieldKey != "" {
-					for i, e := range p.form.entries {
-						if e.interactive && e.key == mf.focusFieldKey {
-							if i != activeField {
-								p.form.moveTo(w, activeField, i)
-								activeField = i
-							}
-							break
-						}
-					}
-				}
-				w.Flush()
-				continue
-			}
-			finalRender()
-			w.Flush()
-			return results, nil
+			continue
 		}
 
 		// Handle keystroke.
@@ -893,35 +966,10 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		case keyConfirm:
 			// Enter as submit: only when on the last field of the last page.
 			if isEnterSubmit() && activePage == len(mf.pages)-1 && activeField == p.form.lastActive() {
-				results := mf.collectAll()
-				if mf.onSubmit != nil {
-					if err := mf.onSubmit(results); err != nil {
-						w.Flush()
-						return nil, err
-					}
+				if done, results, err := submit(); done {
+					return results, err
 				}
-				if mf.stayOnForm {
-					for _, pg := range mf.pages {
-						for _, en := range pg.form.entries {
-							en.field.fieldInit()
-						}
-					}
-					targetPage := 0
-					if mf.focusPageKey != "" {
-						for i, pg := range mf.pages {
-							if pg.key == mf.focusPageKey {
-								targetPage = i
-								break
-							}
-						}
-					}
-					switchPage(targetPage)
-					w.Flush()
-					continue
-				}
-				finalRender()
-				w.Flush()
-				return results, nil
+				continue
 			}
 			// On the last field of a non-last page: advance to next page.
 			if isEnterSubmit() && activeField == p.form.lastActive() && activePage < len(mf.pages)-1 {

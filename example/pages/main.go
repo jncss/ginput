@@ -70,10 +70,10 @@ func main() {
 		OnSubmit(func(all map[string]map[string]string) error {
 			acc := all["account"]
 			if acc["password"] != acc["password2"] {
-				mf.SetStatus("ERROR: passwords do not match, please correct.", 5)
 				mf.SetValue("account", "password", "")
 				mf.SetValue("account", "password2", "")
-				return fmt.Errorf("passwords mismatch")
+				// Keeps the form open, with the cursor on the first password.
+				return ginput.InvalidPage("account", "password", "ERROR: passwords do not match, please correct.")
 			}
 			return nil
 		})

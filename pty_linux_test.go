@@ -1,6 +1,7 @@
 package ginput
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"sync"
@@ -18,6 +19,7 @@ type testTerm struct {
 	t        *testing.T
 	keyboard *os.File
 	tty      *os.File
+	scr      *screen // output of the last read
 }
 
 func newTestTerm(t *testing.T) *testTerm {
@@ -53,6 +55,8 @@ func (tt *testTerm) send(s string) {
 // screen is an output that signals the first write, which happens once the
 // terminal is in raw mode.
 type screen struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
 	once  sync.Once
 	drawn chan struct{}
 }
@@ -61,7 +65,16 @@ func newScreen() *screen { return &screen{drawn: make(chan struct{})} }
 
 func (s *screen) Write(p []byte) (int, error) {
 	s.once.Do(func() { close(s.drawn) })
-	return len(p), nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+// output returns everything drawn by the last read.
+func (tt *testTerm) output() string {
+	tt.scr.mu.Lock()
+	defer tt.scr.mu.Unlock()
+	return tt.scr.buf.String()
 }
 
 type result struct {
@@ -74,6 +87,7 @@ type result struct {
 // returns the outcome of read. It fails the test if read does not return.
 func (tt *testTerm) run(scr *screen, read func() (any, error), keys ...string) (any, error) {
 	tt.t.Helper()
+	tt.scr = scr
 	done := make(chan result, 1)
 	go func() {
 		var r result

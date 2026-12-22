@@ -4,6 +4,7 @@ package ginput
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -184,7 +185,7 @@ func (s *separatorField) fieldRenderClean(_ *bufio.Writer)             {}
 //
 // Use WithStayOnForm to keep the form active after submission (for repeated
 // data entry). In that mode, Read only returns on Ctrl-C, Ctrl-D, or when
-// the OnSubmit callback returns a non-nil error.
+// the OnSubmit callback returns an error other than a ValidationError.
 type Form struct {
 	entries        []*formEntry
 	onSubmit       func(map[string]string) error
@@ -209,6 +210,7 @@ type Form struct {
 	statusColor   Color     // ANSI color for the status message
 	hasStatus     bool      // true once the status area has been configured
 	statusClearAt time.Time // zero = no auto-clear; non-zero = deadline for clearing
+	statusInvalid bool      // statusMsg comes from a ValidationError
 
 	// key event handlers
 	fnHandlers   map[int]func(map[string]string) error  // OnFn: per-Fn-key callbacks (1–12)
@@ -319,9 +321,11 @@ func (f *Form) WithFieldOffset(key string, x int) *Form {
 	return f
 }
 
-// OnSubmit registers a validation callback called when the user presses Enter.
-// If the callback returns a non-nil error, Read returns that error immediately
-// without clearing the form from the screen.
+// OnSubmit registers a validation callback called when the form is submitted.
+// If the callback returns a ValidationError (see Invalid), the form stays open
+// with all its values so that the user can correct them. With any other non-nil
+// error, Read returns that error immediately without clearing the form from the
+// screen.
 // Returns the same *Form so calls can be chained.
 func (f *Form) OnSubmit(fn func(map[string]string) error) *Form {
 	f.onSubmit = fn
@@ -426,6 +430,7 @@ func (f *Form) WithStatusColor(c Color) *Form {
 // OnSubmit returns in WithStayOnForm mode).
 func (f *Form) SetStatus(msg string, clearAfterSecs int) {
 	f.statusMsg = msg
+	f.statusInvalid = false
 	f.hasStatus = true
 	if clearAfterSecs > 0 {
 		f.statusClearAt = time.Now().Add(time.Duration(clearAfterSecs) * time.Second)
@@ -438,6 +443,7 @@ func (f *Form) SetStatus(msg string, clearAfterSecs int) {
 // Equivalent to SetStatus("", 0).
 func (f *Form) ClearStatus() {
 	f.statusMsg = ""
+	f.statusInvalid = false
 	f.statusClearAt = time.Time{}
 }
 
@@ -667,7 +673,8 @@ func (f *Form) WithOutput(w io.Writer) *Form {
 // form remains active instead of returning. The optional clearKeys list names
 // which fields are reset to their configured defaults; if no keys are given,
 // all fields are reset. The form only exits via Ctrl-C (ErrInterrupt),
-// Ctrl-D (ErrEOF), or when the OnSubmit callback returns a non-nil error.
+// Ctrl-D (ErrEOF), or when the OnSubmit callback returns an error other than a
+// ValidationError.
 // Returns the same *Form so calls can be chained.
 func (f *Form) WithStayOnForm(clearKeys ...string) *Form {
 	f.stayOnForm = true
@@ -698,7 +705,7 @@ func (f *Form) Focus(key string) *Form {
 // Errors:
 //   - ErrInterrupt  when Ctrl-C is pressed on any field.
 //   - ErrEOF        when Ctrl-D is pressed on an empty active field.
-//   - The error returned by OnSubmit, if set and validation fails.
+//   - The error returned by OnSubmit, unless it is a ValidationError.
 //   - Any OS-level read error.
 func (f *Form) Read() (map[string]string, error) {
 	if len(f.entries) == 0 {
@@ -776,6 +783,35 @@ func (f *Form) Read() (map[string]string, error) {
 	kr := newKeyReader(f.in)
 	defer kr.close()
 
+	// submit handles a submit request. If done is false the form stays open.
+	submit := func() (done bool, results map[string]string, err error) {
+		defer w.Flush()
+		if f.statusInvalid { // the previous complaint no longer applies
+			f.ClearStatus()
+			f.updateStatusLine(w, active)
+			w.Flush()
+		}
+		results = f.collect()
+		if f.onSubmit != nil {
+			if err := f.onSubmit(results); err != nil {
+				var invalid *ValidationError
+				if errors.As(err, &invalid) {
+					active = f.showInvalid(w, active, invalid)
+					return false, nil, nil
+				}
+				return true, nil, err
+			}
+		}
+		if f.stayOnForm {
+			f.fireOnExit(w, active)
+			active = f.resetAndStay(w, active)
+			f.fireOnEnter(w, active)
+			return false, nil, nil
+		}
+		f.finalRender(w, active)
+		return true, results, nil
+	}
+
 	for {
 		// Build a timer for the status auto-clear; nil channel never fires.
 		var clearTimer <-chan time.Time
@@ -840,23 +876,10 @@ func (f *Form) Read() (map[string]string, error) {
 
 		// Intercept a non-Enter submit trigger before handleKey sees it.
 		if !f.isEnterSubmit() && f.matchesSubmit(msg.data) {
-			results := f.collect()
-			if f.onSubmit != nil {
-				if err := f.onSubmit(results); err != nil {
-					w.Flush()
-					return nil, err
-				}
+			if done, results, err := submit(); done {
+				return results, err
 			}
-			if f.stayOnForm {
-				f.fireOnExit(w, active)
-				active = f.resetAndStay(w, active)
-				f.fireOnEnter(w, active)
-				w.Flush()
-				continue
-			}
-			f.finalRender(w, active)
-			w.Flush()
-			return results, nil
+			continue
 		}
 
 		prevVal := ""
@@ -877,23 +900,10 @@ func (f *Form) Read() (map[string]string, error) {
 		case keyConfirm:
 			// Enter is the submit key: submit only on the last interactive field.
 			if f.isEnterSubmit() && active == f.lastActive() {
-				results := f.collect()
-				if f.onSubmit != nil {
-					if err := f.onSubmit(results); err != nil {
-						w.Flush()
-						return nil, err
-					}
+				if done, results, err := submit(); done {
+					return results, err
 				}
-				if f.stayOnForm {
-					f.fireOnExit(w, active)
-					active = f.resetAndStay(w, active)
-					f.fireOnEnter(w, active)
-					w.Flush()
-					continue
-				}
-				f.finalRender(w, active)
-				w.Flush()
-				return results, nil
+				continue
 			}
 			// Otherwise advance to the next interactive field (wrapping).
 			next := f.nextActive(active)
@@ -1033,23 +1043,57 @@ func (f *Form) finalRender(w *bufio.Writer, active int) {
 	}
 }
 
-// resetAndStay re-initialises the fields that should be cleared after a
-// "stay-on-form" submit, redraws all fields, and returns 0 (the new active
-// field index).
-func (f *Form) resetAndStay(w *bufio.Writer, active int) int {
-	n := len(f.entries)
+// fieldIndex returns the index of the interactive field with the given key,
+// or -1 if there is none.
+func (f *Form) fieldIndex(key string) int {
+	if key == "" {
+		return -1
+	}
+	for i, e := range f.entries {
+		if e.interactive && e.key == key {
+			return i
+		}
+	}
+	return -1
+}
 
+// showInvalid keeps the form open after a rejected submit: it redraws all
+// fields with their current values, focuses the invalid one, and shows the
+// message. Returns the new active field index.
+func (f *Form) showInvalid(w *bufio.Writer, active int, invalid *ValidationError) int {
+	target := f.fieldIndex(invalid.Field)
+	if target < 0 {
+		target = active
+	}
+	if e := f.entries[active]; target != active && e.onExit != nil {
+		e.onExit(e.key, f.collect())
+	}
+	if invalid.Message != "" {
+		f.hasStatus = true // let redraw reserve the status area
+	}
+	f.redraw(w, active, target)
+	if target != active {
+		f.fireOnEnter(w, target)
+	}
+	// Last, so that a hint set by OnEnter does not hide the message.
+	if invalid.Message != "" {
+		f.SetStatus(invalid.Message, 0)
+		f.statusInvalid = true
+		f.updateStatusLine(w, target)
+	}
+	f.entries[target].field.fieldRender(w) // reflect any SetValue from OnEnter
+	return target
+}
+
+// resetAndStay re-initialises the fields that should be cleared after a
+// "stay-on-form" submit, redraws all fields, and returns the new active field
+// index.
+func (f *Form) resetAndStay(w *bufio.Writer, active int) int {
 	clearAll := len(f.clearKeys) == 0
 	clearSet := make(map[string]bool, len(f.clearKeys))
 	for _, k := range f.clearKeys {
 		clearSet[k] = true
 	}
-
-	// Move cursor to field 0.
-	if active > 0 {
-		fmt.Fprintf(w, "\033[%dA", active)
-	}
-	fmt.Fprint(w, "\r")
 
 	// Re-initialise the appropriate fields.
 	for _, e := range f.entries {
@@ -1057,6 +1101,23 @@ func (f *Form) resetAndStay(w *bufio.Writer, active int) int {
 			e.field.fieldInit()
 		}
 	}
+
+	target := f.fieldIndex(f.focusKey)
+	if target < 0 {
+		target = f.firstActive()
+	}
+	f.redraw(w, active, target)
+	return target
+}
+
+// redraw repaints everything below the header, with the cursor on row active,
+// and leaves the cursor on the target field.
+func (f *Form) redraw(w *bufio.Writer, active, target int) {
+	// Move cursor to field 0.
+	if active > 0 {
+		fmt.Fprintf(w, "\033[%dA", active)
+	}
+	fmt.Fprint(w, "\r")
 
 	// Redraw all fields.
 	for _, e := range f.entries {
@@ -1076,22 +1137,12 @@ func (f *Form) resetAndStay(w *bufio.Writer, active int) int {
 		fmt.Fprint(w, "\r\n")
 	}
 
-	// Move back up to row 0 and down to the focus/first interactive field.
-	fmt.Fprintf(w, "\033[%dA", n+f.footerExtraLines()+f.statusExtraLines())
-	target := f.firstActive()
-	if f.focusKey != "" {
-		for i, e := range f.entries {
-			if e.interactive && e.key == f.focusKey {
-				target = i
-				break
-			}
-		}
-	}
+	// Move back up to row 0 and down to the target field.
+	fmt.Fprintf(w, "\033[%dA", len(f.entries)+f.footerExtraLines()+f.statusExtraLines())
 	if target > 0 {
 		fmt.Fprintf(w, "\033[%dB", target)
 	}
 	f.entries[target].field.fieldRender(w)
-	return target
 }
 
 // fireOnExit fires the onExit callback for the field at idx (if any) and

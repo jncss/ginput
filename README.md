@@ -302,7 +302,7 @@ form := ginput.NewForm()
 
 | Method | Description |
 |---|---|
-| `OnSubmit(fn func(map[string]string) error)` | Callback on submit; non-nil error → `Read` returns it |
+| `OnSubmit(fn func(map[string]string) error)` | Callback on submit; return `Invalid(field, msg)` to keep the form open, any other error → `Read` returns it |
 | `WithSubmitKey(key byte)` | Submit trigger key (default `'\r'` = Enter) |
 | `WithSubmitFn(n int)` | F-key 1–12 as submit trigger; Enter always advances |
 | `WithStayOnForm(clearKeys ...string)` | Keep form active after each submit (see [Stay-on-form](#stay-on-form-mode-and-onsubmit)) |
@@ -557,16 +557,33 @@ Terminal appearance (status visible for 4 seconds after each submit):
 ### `OnSubmit`
 
 `OnSubmit` registers a callback invoked when the form is submitted.
-If the callback returns a non-nil error, `Read` returns that error immediately.
+What it returns decides what happens next:
+
+| Return value | Effect |
+|---|---|
+| `nil` | The form is accepted |
+| `ginput.Invalid(field, msg)` | The form stays open so the user can correct it |
+| any other error | `Read` returns that error immediately |
 
 ```go
 form.OnSubmit(func(v map[string]string) error {
     if v["name"] == "" {
-        return fmt.Errorf("name is required") // Read returns this error
+        return ginput.Invalid("name", "Name is required") // stay and correct
+    }
+    if err := save(v); err != nil {
+        return err // Read returns this error
     }
     return nil
 })
 ```
+
+With `Invalid` all values are kept, the message is shown in the status line
+until the next submit, and the cursor moves to the named field. If the field is
+empty or unknown the cursor stays where it is; if the message is empty the
+status line is not changed. It works with or without `WithStayOnForm`.
+
+`Invalid` returns a `*ValidationError`, which is also recognised when wrapped
+with `%w`.
 
 ### `WithStayOnForm`
 
@@ -578,8 +595,8 @@ form.WithStayOnForm("table")   // reset only "table" after each submit
 form.Focus("table")            // put cursor on "table" after redraw
 ```
 
-The form only exits via **Ctrl-C**, **Ctrl-D**, or when `OnSubmit` returns a
-non-nil error.
+The form only exits via **Ctrl-C**, **Ctrl-D**, or when `OnSubmit` returns an
+error other than `Invalid`.
 
 ### `Focus`
 
@@ -1020,14 +1037,14 @@ Reads from `os.Stdin`, writes to `os.Stdout`.
 | `WithStatusColor(c Color) *MultiForm` | Enable status area with the given color |
 | `WithSubmitKey(key byte) *MultiForm` | Override the submit byte (default `\r`) |
 | `WithSubmitFn(n int) *MultiForm` | Use function key F*n* as the submit trigger |
-| `WithStayOnForm() *MultiForm` | Stay active after each submit (exit only on Ctrl-C / Ctrl-D / non-nil OnSubmit error) |
+| `WithStayOnForm() *MultiForm` | Stay active after each submit (exit only on Ctrl-C / Ctrl-D / OnSubmit error other than `Invalid`) |
 | `Focus(pageKey, fieldKey string) *MultiForm` | Focus target after a stay-on-form redraw |
 
 #### Callbacks (chainable)
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
-| `OnSubmit(fn) *MultiForm` | `fn(all map[string]map[string]string) error` | Called when the form is submitted. Non-nil error exits `Read`. |
+| `OnSubmit(fn) *MultiForm` | `fn(all map[string]map[string]string) error` | Called when the form is submitted. `Invalid(field, msg)` or `InvalidPage(page, field, msg)` keeps the form open and shows the page of the field; any other error exits `Read`. |
 | `OnPageChange(fn) *MultiForm` | `fn(pageKey string, all map[string]map[string]string)` | Fired on every page switch. |
 | `OnFn(n int, fn) *MultiForm` | `fn(all map[string]map[string]string) error` | Fired when F*n* is pressed. |
 | `OnCtrl(char byte, fn) *MultiForm` | `fn(all map[string]map[string]string) error` | Fired when Ctrl+*char* is pressed. |
@@ -1247,10 +1264,9 @@ func main() {
 
     mf.OnSubmit(func(all map[string]map[string]string) error {
         if all["account"]["password"] != all["account"]["password2"] {
-            mf.SetStatus("Passwords do not match", 5)
             mf.SetValue("account", "password", "")
             mf.SetValue("account", "password2", "")
-            return fmt.Errorf("passwords mismatch")
+            return ginput.InvalidPage("account", "password", "Passwords do not match")
         }
         return nil
     })
@@ -1275,6 +1291,7 @@ ginput/
 ├── validators.go    ← predefined validators
 ├── numeric.go       ← NumericInput
 ├── form.go          ← Form + Label + status line
+├── validation.go    ← Invalid / InvalidPage / ValidationError
 ├── formjson.go      ← NewFormFromJSON / NewFormFromDef
 ├── formvalues.go    ← SaveValues / LoadValues / LoadAndApplyDefaults
 ├── fnkeys.go        ← F1–F12 key sequences
