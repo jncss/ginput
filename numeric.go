@@ -8,8 +8,6 @@ import (
 	"os"
 	"strings"
 	"unicode/utf8"
-
-	"golang.org/x/term"
 )
 
 // NumericInput is a right-aligned numeric input field with a fixed number of
@@ -141,14 +139,14 @@ func (n *NumericInput) WithInputColor(c Color) *NumericInput {
 // Errors:
 //   - ErrInterrupt  when Ctrl-C is pressed.
 //   - ErrEOF        when Ctrl-D is pressed with a zero value.
+//   - ErrNotTerminal if the input is not a terminal.
 //   - Any OS-level read error.
 func (n *NumericInput) Read() (string, error) {
-	fd := int(n.in.Fd())
-	oldState, err := term.MakeRaw(fd)
+	restore, err := rawMode(n.in)
 	if err != nil {
-		return "", fmt.Errorf("ginput: make raw: %w", err)
+		return "", err
 	}
-	defer term.Restore(fd, oldState) //nolint:errcheck
+	defer restore()
 
 	w := bufio.NewWriter(n.out)
 	value := n.parseDefault()

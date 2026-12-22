@@ -10,8 +10,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"golang.org/x/term"
 )
 
 // pageSeqNext is the raw byte sequence sent by terminals for the PageDown key.
@@ -232,6 +230,21 @@ func NewMultiForm() *MultiForm {
 // Returns the same *MultiForm for chaining.
 func (mf *MultiForm) AddPage(p *Page) *MultiForm {
 	mf.pages = append(mf.pages, p)
+	return mf
+}
+
+// WithInput sets the file used for reading keystrokes (default: os.Stdin).
+// Must be a *os.File because terminal raw mode requires a file descriptor.
+// Returns the same *MultiForm for chaining.
+func (mf *MultiForm) WithInput(file *os.File) *MultiForm {
+	mf.in = file
+	return mf
+}
+
+// WithOutput sets the writer used for rendering (default: os.Stdout).
+// Returns the same *MultiForm for chaining.
+func (mf *MultiForm) WithOutput(w io.Writer) *MultiForm {
+	mf.out = w
 	return mf
 }
 
@@ -737,18 +750,18 @@ func (mf *MultiForm) findInvalid(invalid *ValidationError, activePage, activeFie
 // ── Read ──────────────────────────────────────────────────────────────────────
 
 // Read puts the terminal into raw mode and runs the interactive multi-page form.
-// Returns map[pageKey]map[fieldKey]value on success.
+// Returns map[pageKey]map[fieldKey]value on success. The errors are the same as
+// in Form.Read.
 func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 	if len(mf.pages) == 0 {
 		return map[string]map[string]string{}, nil
 	}
 
-	fd := int(mf.in.Fd())
-	oldState, err := term.MakeRaw(fd)
+	restore, err := rawMode(mf.in)
 	if err != nil {
-		return nil, fmt.Errorf("ginput: make raw: %w", err)
+		return nil, err
 	}
-	defer term.Restore(fd, oldState) //nolint:errcheck
+	defer restore()
 
 	w := bufio.NewWriter(mf.out)
 

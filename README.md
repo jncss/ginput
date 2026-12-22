@@ -1221,6 +1221,17 @@ form, _ := ginput.NewFormFromDef(def)
 | `LoadValues(path string) (map[string]string, error)` | Reads a JSON file back into a map |
 | `LoadAndApplyDefaults(path string, *FormDef) error` | Loads values and sets field defaults in one step (no-op if file missing) |
 
+For a [`MultiForm`](#multi-page-forms-multiform), whose values are grouped by page:
+
+| Function | Description |
+|---|---|
+| `SaveAllValues(path string, values map[string]map[string]string) error` | Like `SaveValues` |
+| `LoadAllValues(path string) (map[string]map[string]string, error)` | Like `LoadValues` |
+| `LoadAndApplyAllDefaults(path string, *MultiFormDef) error` | Like `LoadAndApplyDefaults` |
+
+All values are saved as plain text, including those of fields with a mask. Remove
+passwords from the map before saving it.
+
 ```go
 // Save.
 results, _ := form.Read()
@@ -1276,8 +1287,9 @@ Unrecognised strings are passed through as raw ANSI escape sequences.
 ## Errors
 
 ```go
-var ErrInterrupt = errors.New("interrupted")   // Ctrl-C
-var ErrEOF       = errors.New("EOF")           // Ctrl-D on empty
+var ErrInterrupt   = errors.New("interrupted") // Ctrl-C
+var ErrEOF         = errors.New("EOF")         // Ctrl-D on empty
+var ErrNotTerminal = errors.New("ginput: input is not a terminal")
 ```
 
 ```go
@@ -1297,6 +1309,17 @@ case errors.Is(err, ginput.ErrEOF):
     fmt.Println("EOF.")
 default:
     fmt.Println("Error:", err)
+}
+```
+
+`ErrNotTerminal` tells that there is nobody to answer, because the input is
+redirected or the program runs from cron, a service, or a pipeline. Nothing is
+read or drawn, so the program can get the values in another way:
+
+```go
+results, err := form.Read()
+if errors.Is(err, ginput.ErrNotTerminal) {
+    results, err = ginput.LoadValues("settings.json")
 }
 ```
 
@@ -1393,6 +1416,8 @@ Reads from `os.Stdin`, writes to `os.Stdout`.
 | `WithOffsetX(n int) *MultiForm` | Left-column margin for the whole form |
 | `WithOffsetY(n int) *MultiForm` | Blank lines printed above the form |
 | `WithMessages(m Messages) *MultiForm` | Translates the texts that the form shows by itself (see [Translating the messages](#translating-the-messages)) |
+| `WithInput(f *os.File) *MultiForm` | Input source (default `os.Stdin`) |
+| `WithOutput(w io.Writer) *MultiForm` | Output destination (default `os.Stdout`) |
 | `WithStatusColor(c Color) *MultiForm` | Enable status area with the given color |
 | `WithSubmitKey(key byte) *MultiForm` | Override the submit byte (default `\r`) |
 | `WithSubmitFn(n int) *MultiForm` | Use function key F*n* as the submit trigger |
@@ -1432,7 +1457,7 @@ then used instead of the default for the next `Read` only.
 Puts the terminal in raw mode and starts the interactive session.
 Returns `map[pageKey]map[fieldKey]value` on success.
 
-Errors: `ginput.ErrInterrupt` (Ctrl-C) and `ginput.ErrEOF` (Ctrl-D on empty).
+Errors: the same as in a `Form` (see [Errors](#errors)).
 
 ---
 
@@ -1557,6 +1582,9 @@ def.ApplyPageDefaults("address", map[string]string{"country": "Spain"})
 // From a full results map (e.g. returned by a previous Read):
 def.ApplyAllDefaults(savedResults) // savedResults is map[string]map[string]string
 
+// From a file written by SaveAllValues, if it exists:
+ginput.LoadAndApplyAllDefaults("saved.json", &def)
+
 mf, _ := ginput.NewMultiFormFromDef(def)
 ```
 
@@ -1663,7 +1691,7 @@ ginput/
 ├── width.go         ← display width of characters (CJK, emoji, combining marks)
 ├── validation.go    ← Invalid / InvalidPage / ValidationError
 ├── formjson.go      ← NewFormFromJSON / NewFormFromDef
-├── formvalues.go    ← SaveValues / LoadValues / LoadAndApplyDefaults
+├── formvalues.go    ← SaveValues / LoadValues / LoadAndApplyDefaults, and the same for MultiForm
 ├── fnkeys.go        ← F1–F12 key sequences
 ├── keyreader.go     ← splits terminal input into single keys
 ├── multiform.go     ← MultiForm + Page

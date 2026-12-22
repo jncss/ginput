@@ -33,7 +33,24 @@ var (
 	ErrInterrupt = errors.New("interrupted")
 	// ErrEOF is returned when the user presses Ctrl-D on an empty line.
 	ErrEOF = errors.New("EOF")
+	// ErrNotTerminal is returned when the input is not a terminal, so there is
+	// nobody to answer: it is redirected, or the program runs from cron, a
+	// service, a pipeline… Nothing is read or drawn.
+	ErrNotTerminal = errors.New("ginput: input is not a terminal")
 )
+
+// rawMode puts a terminal into raw mode and returns a function to restore it.
+func rawMode(in *os.File) (restore func(), err error) {
+	fd := int(in.Fd())
+	if !term.IsTerminal(fd) {
+		return nil, ErrNotTerminal
+	}
+	state, err := term.MakeRaw(fd)
+	if err != nil {
+		return nil, fmt.Errorf("ginput: make raw: %w", err)
+	}
+	return func() { term.Restore(fd, state) }, nil //nolint:errcheck
+}
 
 // Color is an ANSI terminal color / SGR style attribute.
 // The zero value (empty string) means "no color, use the terminal default".
@@ -371,14 +388,14 @@ func (inp *Input) handleKey(b []byte, buf *[]rune, cursor *int, w *bufio.Writer)
 // Errors:
 //   - ErrInterrupt  when Ctrl-C is pressed.
 //   - ErrEOF        when Ctrl-D is pressed on an empty input.
+//   - ErrNotTerminal if the input is not a terminal.
 //   - Any OS-level read error.
 func (inp *Input) Read() (string, error) {
-	fd := int(inp.in.Fd())
-	oldState, err := term.MakeRaw(fd)
+	restore, err := rawMode(inp.in)
 	if err != nil {
-		return "", fmt.Errorf("ginput: make raw: %w", err)
+		return "", err
 	}
-	defer term.Restore(fd, oldState) //nolint:errcheck
+	defer restore()
 
 	w := bufio.NewWriter(inp.out)
 

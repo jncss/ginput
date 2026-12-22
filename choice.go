@@ -11,8 +11,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"golang.org/x/term"
 )
 
 // Option is one of the choices of a SelectInput.
@@ -176,14 +174,14 @@ func (s *SelectInput) WithOutput(w io.Writer) *SelectInput {
 // Errors:
 //   - ErrInterrupt  when Ctrl-C is pressed.
 //   - ErrEOF        when Ctrl-D is pressed.
+//   - ErrNotTerminal if the input is not a terminal.
 //   - Any OS-level read error.
 func (s *SelectInput) Read() (string, error) {
-	fd := int(s.in.Fd())
-	oldState, err := term.MakeRaw(fd)
+	restore, err := rawMode(s.in)
 	if err != nil {
-		return "", fmt.Errorf("ginput: make raw: %w", err)
+		return "", err
 	}
-	defer term.Restore(fd, oldState) //nolint:errcheck
+	defer restore()
 
 	w := bufio.NewWriter(s.out)
 	f := &selectField{s: s, current: s.defaultIndex()}

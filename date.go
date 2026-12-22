@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-
-	"golang.org/x/term"
 )
 
 // isoDate is the layout of date values: in results, SetValue and JSON.
@@ -156,14 +154,14 @@ func (d *DateInput) WithOutput(w io.Writer) *DateInput {
 // Errors:
 //   - ErrInterrupt  when Ctrl-C is pressed.
 //   - ErrEOF        when Ctrl-D is pressed with an empty field.
+//   - ErrNotTerminal if the input is not a terminal.
 //   - Any OS-level read error.
 func (d *DateInput) Read() (time.Time, error) {
-	fd := int(d.in.Fd())
-	oldState, err := term.MakeRaw(fd)
+	restore, err := rawMode(d.in)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("ginput: make raw: %w", err)
+		return time.Time{}, err
 	}
-	defer term.Restore(fd, oldState) //nolint:errcheck
+	defer restore()
 
 	w := bufio.NewWriter(d.out)
 	f := &dateField{d: d}

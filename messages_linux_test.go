@@ -18,7 +18,7 @@ func TestMessagesOnScreen(t *testing.T) {
 				return f.WithMessages(m).WithInput(tt.tty).WithOutput(scr).Read()
 			}
 			mf := NewMultiForm().AddPage(&Page{key: "p", form: f}).WithMessages(m)
-			mf.in, mf.out = tt.tty, scr
+			mf.WithInput(tt.tty).WithOutput(scr)
 			all, err := mf.Read()
 			return all["p"], err
 		})

@@ -10,8 +10,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"golang.org/x/term"
 )
 
 // formField is implemented by any interactive field that can be placed in a Form.
@@ -818,18 +816,18 @@ func (f *Form) Focus(key string) *Form {
 //   - ErrInterrupt  when Ctrl-C is pressed on any field.
 //   - ErrEOF        when Ctrl-D is pressed on an empty active field.
 //   - The error returned by OnSubmit, unless it is a ValidationError.
+//   - ErrNotTerminal if the input is not a terminal.
 //   - Any OS-level read error.
 func (f *Form) Read() (map[string]string, error) {
 	if len(f.entries) == 0 {
 		return map[string]string{}, nil
 	}
 
-	fd := int(f.in.Fd())
-	oldState, err := term.MakeRaw(fd)
+	restore, err := rawMode(f.in)
 	if err != nil {
-		return nil, fmt.Errorf("ginput: make raw: %w", err)
+		return nil, err
 	}
-	defer term.Restore(fd, oldState) //nolint:errcheck
+	defer restore()
 
 	w := bufio.NewWriter(f.out)
 

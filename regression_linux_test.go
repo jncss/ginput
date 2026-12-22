@@ -42,7 +42,7 @@ func (tt *testTerm) form(f *Form, keys ...string) (map[string]string, error) {
 func (tt *testTerm) multiForm(mf *MultiForm, keys ...string) (map[string]map[string]string, error) {
 	tt.t.Helper()
 	scr := newScreen()
-	mf.in, mf.out = tt.tty, scr
+	mf.WithInput(tt.tty).WithOutput(scr)
 	v, err := tt.run(scr, func() (any, error) { return mf.Read() }, keys...)
 	values, _ := v.(map[string]map[string]string)
 	return values, err

@@ -140,7 +140,7 @@ func TestListInForms(t *testing.T) {
 				return f.Read()
 			}
 			mf := NewMultiForm().WithHeader("H").WithFooter("F").WithSubmitKey(19).AddPage(&Page{key: "p", form: f}).AddPage(NewPage("q"))
-			mf.in, mf.out = tt.tty, scr
+			mf.WithInput(tt.tty).WithOutput(scr)
 			mf.OnFn(5, func(map[string]map[string]string) error { submits++; return nil })
 			all, err := mf.Read()
 			return all["p"], err
@@ -195,7 +195,7 @@ func TestListResizeKeepsLinesAbove(t *testing.T) {
 				return f.WithHeader("H").WithInput(tt.tty).WithOutput(scr).Read()
 			}
 			mf := NewMultiForm().AddPage((&Page{key: "p", form: f}).WithPageHeader("H"))
-			mf.in, mf.out = tt.tty, scr
+			mf.WithInput(tt.tty).WithOutput(scr)
 			return mf.Read()
 		})
 		tt.send(shiftTab + " ")
@@ -299,7 +299,7 @@ func testRandomLists(t *testing.T, rng *rand.Rand) {
 		}
 		mf := NewMultiForm().WithHeader("H1").WithFooter("F1").AddPage((&Page{key: "p", form: f}).WithPageHeader("H2"))
 		mf.SetStatus("ST", 0)
-		mf.in, mf.out = tt.tty, scr
+		mf.WithInput(tt.tty).WithOutput(scr)
 		mf.OnCtrl('T', func(map[string]map[string]string) error {
 			check(func(w *bufio.Writer, row int) {
 				moveRows(w, -f.view.row(target))
