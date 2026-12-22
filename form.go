@@ -95,6 +95,7 @@ type formEntry struct {
 	onExit      func(key string, values map[string]string) // fired when focus leaves
 	onChange    func(key string, value string)             // fired on each value change
 	rules       []Rule                                     // checked on submit
+	start       fieldState                                 // as it was before the user edited it
 }
 
 // ── Static / read-only form items ────────────────────────────────────────────
@@ -203,7 +204,8 @@ func (s *separatorField) fieldRenderClean(_ *bufio.Writer)             {}
 //   - Tab / ↓ arrow    : move focus to the next field
 //   - Shift-Tab / ↑ arrow : move focus to the previous field
 //   - Enter (default) : advance to the next field; submit on the last field
-//   - Ctrl-C          : return ErrInterrupt (also Esc, after WithEscCancel)
+//   - Ctrl-C          : return ErrInterrupt (also Esc, after WithEscCancel or
+//     WithEscConfirm)
 //   - Ctrl-D          : return ErrEOF (not on a text field with text or a
 //     numeric field other than zero)
 //
@@ -234,6 +236,7 @@ type Form struct {
 	labelColor     Color    // default prompt color for all fields
 	inputColor     Color    // default editable-area color for all fields
 	escCancel      bool     // Esc is like Ctrl-C
+	escConfirm     bool     // but it has to be pressed twice if there are changes
 	stayOnForm     bool     // keep the form active after each submit
 	clearKeys      []string // fields to reset on stay-on-form submit (nil = all)
 	focusKey       string   // key of the field to activate after a stay-on-form redraw
@@ -242,12 +245,13 @@ type Form struct {
 	contentOffsetX int      // additional left margin applied only to input fields (not header/footer)
 
 	// status line (rendered below the footer)
-	statusMsg     string    // current message; empty means the line is blank
-	statusColor   Color     // ANSI color for the status message
-	hasStatus     bool      // true once the status area has been configured
-	statusClearAt time.Time // zero = no auto-clear; non-zero = deadline for clearing
-	statusInvalid bool      // statusMsg comes from a ValidationError
-	statusDrawn   bool      // the status rows exist on screen
+	statusMsg     string       // current message; empty means the line is blank
+	statusColor   Color        // ANSI color for the status message
+	hasStatus     bool         // true once the status area has been configured
+	statusClearAt time.Time    // zero = no auto-clear; non-zero = deadline for clearing
+	statusInvalid bool         // statusMsg comes from a ValidationError
+	statusDrawn   bool         // the status rows exist on screen
+	hidden        *statusState // what WithEscConfirm has replaced by its question
 
 	// key event handlers
 	fnHandlers   map[int]func(map[string]string) error  // OnFn: per-Fn-key callbacks (1–12)
@@ -596,7 +600,11 @@ func (f *Form) GetValue(key string) string {
 func (f *Form) SetValue(key string, val string) {
 	for _, e := range f.entries {
 		if e.key == key && e.interactive {
+			untouched := f.reading && !e.edited()
 			e.field.fieldSetValue(val)
+			if untouched { // what the program writes is not a change of the user
+				e.start = e.state()
+			}
 			e.preset = !f.reading
 			f.dirty = true
 			return
@@ -701,7 +709,7 @@ func headerLines(header string) int {
 // mayShowStatus reports whether the status area is or may become visible: any
 // callback can set a message, and rules show one when they are not met.
 func (f *Form) mayShowStatus() bool {
-	return f.hasStatus || f.onSubmit != nil || len(f.fnHandlers) > 0 || len(f.ctrlHandlers) > 0 || f.hasFieldCallbacks()
+	return f.hasStatus || f.escConfirm || f.onSubmit != nil || len(f.fnHandlers) > 0 || len(f.ctrlHandlers) > 0 || f.hasFieldCallbacks()
 }
 
 // fieldChecker is implemented by the fields that can hold a value that must not
@@ -815,15 +823,6 @@ func (f *Form) WithOutput(w io.Writer) *Form {
 	return f
 }
 
-// WithEscCancel makes the Esc key cancel the form like Ctrl-C: Read returns
-// ErrInterrupt. By default Esc does nothing. While a list is open, Esc only
-// closes the list.
-// Returns the same *Form so calls can be chained.
-func (f *Form) WithEscCancel() *Form {
-	f.escCancel = true
-	return f
-}
-
 // WithStayOnForm enables "stay on form" mode: after each successful submit the
 // form remains active instead of returning. The optional clearKeys list names
 // which fields are reset to their configured defaults; if no keys are given,
@@ -859,7 +858,7 @@ func (f *Form) Focus(key string) *Form {
 //
 // Errors:
 //   - ErrInterrupt  when Ctrl-C is pressed on any field, or Esc after
-//     WithEscCancel.
+//     WithEscCancel or WithEscConfirm.
 //   - ErrEOF        when Ctrl-D is pressed on an empty active field.
 //   - The error returned by OnSubmit, unless it is a ValidationError.
 //   - ErrNotTerminal if the input is not a terminal.
@@ -970,7 +969,19 @@ func (f *Form) Read() (map[string]string, error) {
 
 		e := f.entries[active]
 
+		asked := f.hidden != nil
+		if asked { // whatever the answer is
+			f.restoreStatus()
+			f.updateStatusLine(w, active)
+			w.Flush()
+		}
 		if f.escCancel && len(msg.data) == 1 && msg.data[0] == byteEsc {
+			if f.escConfirm && !asked && f.edited() {
+				f.askDiscard()
+				f.updateStatusLine(w, active)
+				w.Flush()
+				continue
+			}
 			f.finalRender(w, active)
 			w.Flush()
 			return nil, ErrInterrupt
@@ -1191,6 +1202,9 @@ func (f *Form) finalRender(w *bufio.Writer, active int) {
 // SetValue already gave it a value for this Read.
 func (f *Form) beginRead() {
 	f.reading = true
+	if f.hidden != nil { // the previous Read ended with a read error
+		f.restoreStatus()
+	}
 	f.view = fieldView{}
 	for _, e := range f.entries {
 		if !e.preset {
@@ -1198,6 +1212,7 @@ func (f *Form) beginRead() {
 		}
 		e.preset = false
 	}
+	f.markStart()
 }
 
 func (f *Form) endRead() { f.reading = false }
@@ -1260,6 +1275,7 @@ func (f *Form) resetAndStay(w *bufio.Writer, active int) int {
 			e.field.fieldInit()
 		}
 	}
+	f.markStart()
 
 	target := f.fieldIndex(f.focusKey)
 	if target < 0 {

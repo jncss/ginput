@@ -3,6 +3,7 @@ package ginput
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -126,6 +127,150 @@ func TestEscLeavesNoReader(t *testing.T) {
 			}
 		case <-time.After(testTimeout):
 			t.Fatal("somebody else has read what was typed after the form")
+		}
+	}
+}
+
+const discardQuestion = "There are changes: press Esc again to discard them"
+
+func TestEscConfirm(t *testing.T) {
+	t.Parallel()
+	tt := newTestTerm(t)
+	tt.setRows(14)
+	date := func() *DateInput { return NewDate("DD/MM/YYYY").WithPrompt("D: ") }
+	fields := func(f *Form) *Form {
+		f.Add("a", New(9).WithPrompt("A: ").WithDefault("one")).AddDate("d", date()).Add("auto", New(9).WithPrompt("X: "))
+		f.OnEnter("d", func(string, map[string]string) { f.SetValue("auto", "filled") })
+		return f
+	}
+	const jsonPage = `"fields": [{"key": "a", "prompt": "A: ", "maxLen": 9, "default": "one"}, {"key": "d", "type": "date", "format": "DD/MM/YYYY", "prompt": "D: "}, {"key": "auto", "prompt": "X: ", "maxLen": 9}]`
+	forms := map[string]func(*screen) (any, error){
+		"form": func(s *screen) (any, error) {
+			return fields(NewForm()).WithEscConfirm().WithInput(tt.tty).WithOutput(s).Read()
+		},
+		"multiform": func(s *screen) (any, error) {
+			mf := NewMultiForm().AddPage(&Page{key: "p", form: fields(NewForm())}).
+				AddPage(&Page{key: "q", form: NewForm().Add("z", New(3).WithPrompt("Z: "))})
+			r, err := mf.WithEscConfirm().WithInput(tt.tty).WithOutput(s).Read()
+			return r["p"], err
+		},
+		"json": func(s *screen) (any, error) {
+			f, err := NewFormFromJSON([]byte(`{"escConfirm": true, ` + jsonPage + `}`))
+			if err != nil {
+				return nil, err
+			}
+			return f.WithInput(tt.tty).WithOutput(s).Read()
+		},
+		"multiform json": func(s *screen) (any, error) {
+			mf, err := NewMultiFormFromJSON([]byte(`{"escConfirm": true, "pages": [{"key": "p", ` + jsonPage + `}, {"key": "q", "fields": [{"key": "z", "prompt": "Z: ", "maxLen": 3}]}]}`))
+			if err != nil {
+				return nil, err
+			}
+			r, err := mf.WithInput(tt.tty).WithOutput(s).Read()
+			return r["p"], err
+		},
+	}
+	const esc, pageDown = "\x1b", "\x1b[6~"
+	for name, read := range forms {
+		for _, c := range []struct {
+			what string
+			keys []string
+			asks int
+			a    string // what is submitted; empty = the form is cancelled
+		}{
+			{"nothing changed", []string{esc}, 0, ""},
+			{"only moving", []string{"\t", "\t", esc}, 0, ""}, // OnEnter writes in the last field
+			{"left as it was", []string{"x", "\x7f", esc}, 0, ""},
+			{"changed", []string{"x", esc, esc}, 1, ""},
+			{"incomplete date", []string{"\t", "3", esc, esc}, 1, ""},
+			{"asked again", []string{"x", esc, "y", esc, esc}, 2, ""},
+			{"Ctrl-C", []string{"x", "\x03"}, 0, ""},
+			{"Ctrl-C to the question", []string{"x", esc, "\x03"}, 1, ""},
+			{"going on", []string{"x", esc, "y", "\r", "\r", "\r"}, 1, "onexy"},
+		} {
+			keys := c.keys
+			if c.a != "" && (name == "multiform" || name == "multiform json") {
+				keys = append(append([]string{}, keys...), "\r") // the second page
+			}
+			scr := newScreen()
+			v, err := tt.run(scr, func() (any, error) { return read(scr) }, keys...)
+			m, _ := v.(map[string]string)
+			if c.a == "" && !errors.Is(err, ErrInterrupt) || c.a != "" && (err != nil || m["a"] != c.a) {
+				t.Errorf("%s, %s: got %v, %v", name, c.what, v, err)
+			}
+			if n := strings.Count(tt.output(), discardQuestion); n != c.asks {
+				t.Errorf("%s, %s: asked %d times, want %d", name, c.what, n, c.asks)
+			}
+			if rows := strings.Join(nonBlank(tt.screenNow(14).rows), "\n"); strings.Contains(rows, discardQuestion) {
+				t.Errorf("%s, %s: the question is still there at the end:\n%s", name, c.what, rows)
+			}
+		}
+		// A change in a page that is not visible.
+		if name == "multiform" {
+			scr := newScreen()
+			_, err := tt.run(scr, func() (any, error) { return read(scr) }, "x", pageDown, esc, esc)
+			if n := strings.Count(tt.output(), discardQuestion); !errors.Is(err, ErrInterrupt) || n != 1 {
+				t.Errorf("change in the other page: %v, asked %d times", err, n)
+			}
+		}
+	}
+}
+
+// The question replaces the message that there was, and then it comes back.
+func TestEscConfirmStatus(t *testing.T) {
+	t.Parallel()
+	tt := newTestTerm(t)
+	tt.setRows(8)
+	scr := newScreen()
+	var seen [][]string
+	f := NewForm().Add("a", New(9).WithPrompt("A: ")).WithInput(tt.tty).WithOutput(scr).
+		WithMessages(Messages{Discard: "Segur?"}).WithEscConfirm()
+	f.OnEnter("a", func(string, map[string]string) { f.SetStatus("Some help", 0) })
+	f.OnCtrl('T', func(map[string]string) error { return nil })
+	tt.scr.Store(scr)
+	done := make(chan error, 1)
+	go func() { _, err := f.Read(); done <- err }()
+	<-scr.drawn
+	for _, k := range []string{"x", "\x1b", "\x14", "\x1b"} {
+		tt.send(k)
+		time.Sleep(120 * time.Millisecond)
+		seen = append(seen, nonBlank(tt.screenNow(8).rows))
+	}
+	tt.send("\x1b")
+	if err := <-done; !errors.Is(err, ErrInterrupt) {
+		t.Errorf("got %v", err)
+	}
+	for i, want := range []string{"Some help", "Segur?", "Some help", "Segur?"} {
+		if rows := seen[i]; len(rows) != 2 || rows[0] != "A: x" || rows[1] != want {
+			t.Errorf("step %d: %q, want the message %q", i, rows, want)
+		}
+	}
+}
+
+// After each submit of a form that stays there are no changes to lose.
+func TestEscConfirmStay(t *testing.T) {
+	t.Parallel()
+	tt := newTestTerm(t)
+	tt.setRows(8)
+	for name, read := range map[string]func(*screen) error{
+		"form": func(s *screen) error {
+			f := NewForm().Add("a", New(9).WithPrompt("A: ")).Add("b", New(9).WithPrompt("B: ")).WithStayOnForm("a")
+			f.SetValue("a", "first") // the same
+			_, err := f.WithEscConfirm().WithInput(tt.tty).WithOutput(s).Read()
+			return err
+		},
+		"multiform": func(s *screen) error {
+			p := &Page{key: "p", form: NewForm().Add("a", New(9).WithPrompt("A: ")).Add("b", New(9).WithPrompt("B: "))}
+			mf := NewMultiForm().AddPage(p).WithStayOnForm().WithEscConfirm().WithInput(tt.tty).WithOutput(s)
+			mf.SetValue("p", "b", "first") // only for the first submit
+			_, err := mf.Read()
+			return err
+		},
+	} {
+		scr := newScreen()
+		_, err := tt.run(scr, func() (any, error) { return nil, read(scr) }, "x\r", "y\r", "\x1b")
+		if !errors.Is(err, ErrInterrupt) || strings.Contains(tt.output(), discardQuestion) {
+			t.Errorf("%s: %v, output %q", name, err, tt.output())
 		}
 	}
 }

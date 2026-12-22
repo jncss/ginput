@@ -190,7 +190,8 @@ func (p *Page) SetValue(key string, val string) {
 //   - PageDown        : next page (wraps)
 //   - PageUp          : previous page (wraps)
 //   - Enter           : advance field; submit on the last field of the last page
-//   - Ctrl-C          : ErrInterrupt (also Esc, after WithEscCancel)
+//   - Ctrl-C          : ErrInterrupt (also Esc, after WithEscCancel or
+//     WithEscConfirm)
 //   - Ctrl-D          : ErrEOF (only when the active field is empty)
 //
 // Results are returned as map[string]map[string]string keyed first by page key,
@@ -210,6 +211,7 @@ type MultiForm struct {
 	onSubmit      func(map[string]map[string]string) error
 	onPageChange  func(pageKey string, values map[string]map[string]string)
 	escCancel     bool
+	escConfirm    bool
 	stayOnForm    bool
 	focusPageKey  string // page to focus after a stay-on-form redraw
 	focusFieldKey string // field within that page to focus
@@ -219,8 +221,9 @@ type MultiForm struct {
 	statusColor   Color
 	hasStatus     bool
 	statusClearAt time.Time
-	statusInvalid bool // statusMsg comes from a ValidationError
-	statusDrawn   bool // the status rows exist on screen
+	statusInvalid bool         // statusMsg comes from a ValidationError
+	statusDrawn   bool         // the status rows exist on screen
+	hidden        *statusState // what WithEscConfirm has replaced by its question
 
 	// global key event handlers
 	fnHandlers   map[int]func(map[string]map[string]string) error
@@ -375,14 +378,6 @@ func (mf *MultiForm) OnPageChange(fn func(pageKey string, values map[string]map[
 	return mf
 }
 
-// WithEscCancel makes the Esc key cancel the form like Ctrl-C, from any page. See
-// Form.WithEscCancel; that of the forms of the pages is ignored.
-// Returns the same *MultiForm for chaining.
-func (mf *MultiForm) WithEscCancel() *MultiForm {
-	mf.escCancel = true
-	return mf
-}
-
 // WithStayOnForm enables stay-on-form mode: the form stays active after each
 // submit and exits only on Ctrl-C, Ctrl-D, or an OnSubmit error other than a
 // ValidationError.
@@ -494,7 +489,7 @@ func (mf *MultiForm) globalHeaderLines() int {
 // mayShowStatus reports whether the status area is or may become visible: any
 // callback can set a message, and rules show one when they are not met.
 func (mf *MultiForm) mayShowStatus() bool {
-	if mf.hasStatus || mf.onSubmit != nil || mf.onPageChange != nil || len(mf.fnHandlers) > 0 || len(mf.ctrlHandlers) > 0 {
+	if mf.hasStatus || mf.escConfirm || mf.onSubmit != nil || mf.onPageChange != nil || len(mf.fnHandlers) > 0 || len(mf.ctrlHandlers) > 0 {
 		return true
 	}
 	for _, p := range mf.pages {
@@ -790,6 +785,10 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 
 	w := bufio.NewWriter(mf.out)
 
+	if mf.hidden != nil { // the previous Read ended with a read error
+		mf.restoreStatus()
+	}
+
 	// Init all fields on all pages before rendering.
 	for _, p := range mf.pages {
 		p.form.in = mf.in
@@ -973,6 +972,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 				for _, e := range pg.form.entries {
 					e.field.fieldInit()
 				}
+				pg.form.markStart()
 			}
 			targetPage := 0
 			for i, pg := range mf.pages {
@@ -1024,7 +1024,19 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 			return nil, msg.err
 		}
 
+		asked := mf.hidden != nil
+		if asked { // whatever the answer is
+			mf.restoreStatus()
+			mf.updateStatusLine(w, p, activeField)
+			w.Flush()
+		}
 		if mf.escCancel && len(msg.data) == 1 && msg.data[0] == byteEsc {
+			if mf.escConfirm && !asked && mf.edited() {
+				mf.askDiscard()
+				mf.updateStatusLine(w, p, activeField)
+				w.Flush()
+				continue
+			}
 			finalRender()
 			w.Flush()
 			return nil, ErrInterrupt

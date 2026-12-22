@@ -19,6 +19,7 @@ type Messages struct {
 	File      string `json:"file,omitempty"`      // The file does not exist
 	Folder    string `json:"folder,omitempty"`    // The folder does not exist
 	Extension string `json:"extension,omitempty"` // The name of the file must end in {extensions}
+	Discard   string `json:"discard,omitempty"`   // There are changes: press Esc again to discard them
 	Yes       string `json:"yes,omitempty"`       // Yes, in the yes/no fields
 	No        string `json:"no,omitempty"`        // No
 }
@@ -34,6 +35,7 @@ var englishMessages = Messages{
 	File:      "The file does not exist",
 	Folder:    "The folder does not exist",
 	Extension: "The name of the file must end in {extensions}",
+	Discard:   "There are changes: press Esc again to discard them",
 	Yes:       "Yes",
 	No:        "No",
 }
@@ -44,7 +46,7 @@ func (m Messages) complete() Messages {
 	for _, t := range []struct{ text, english *string }{
 		{&m.Required, &en.Required}, {&m.MinLen, &en.MinLen}, {&m.Pattern, &en.Pattern},
 		{&m.Email, &en.Email}, {&m.Date, &en.Date}, {&m.DateMin, &en.DateMin},
-		{&m.DateMax, &en.DateMax}, {&m.File, &en.File}, {&m.Folder, &en.Folder}, {&m.Extension, &en.Extension}, {&m.Yes, &en.Yes}, {&m.No, &en.No},
+		{&m.DateMax, &en.DateMax}, {&m.File, &en.File}, {&m.Folder, &en.Folder}, {&m.Extension, &en.Extension}, {&m.Discard, &en.Discard}, {&m.Yes, &en.Yes}, {&m.No, &en.No},
 	} {
 		if *t.text == "" {
 			*t.text = *t.english

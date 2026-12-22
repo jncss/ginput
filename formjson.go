@@ -100,6 +100,7 @@ type FormDef struct {
 	SubmitKey      int        `json:"submitKey,omitempty"`
 	SubmitFn       int        `json:"submitFn,omitempty"`       // F-key number 1-12
 	EscCancel      bool       `json:"escCancel,omitempty"`      // Esc cancels the form, like Ctrl-C
+	EscConfirm     bool       `json:"escConfirm,omitempty"`     // the same, but pressed twice if there are changes
 	Header         string     `json:"header,omitempty"`         // optional static text rendered above the fields
 	HeaderColor    string     `json:"headerColor,omitempty"`    // ANSI color name for the header
 	Footer         string     `json:"footer,omitempty"`         // optional static text rendered below the fields
@@ -201,6 +202,9 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 	}
 	if def.EscCancel {
 		f.WithEscCancel()
+	}
+	if def.EscConfirm {
+		f.WithEscConfirm()
 	}
 	if def.Footer != "" {
 		f.WithFooter(def.Footer)
@@ -628,8 +632,9 @@ type MultiFormDef struct {
 	OffsetY     int       `json:"offsetY,omitempty"`
 	SubmitKey   int       `json:"submitKey,omitempty"`
 	SubmitFn    int       `json:"submitFn,omitempty"`
-	EscCancel   bool      `json:"escCancel,omitempty"` // Esc cancels the form, like Ctrl-C
-	Messages    *Messages `json:"messages,omitempty"`  // texts shown by the form itself, to translate them
+	EscCancel   bool      `json:"escCancel,omitempty"`  // Esc cancels the form, like Ctrl-C
+	EscConfirm  bool      `json:"escConfirm,omitempty"` // the same, but pressed twice if there are changes
+	Messages    *Messages `json:"messages,omitempty"`   // texts shown by the form itself, to translate them
 	Pages       []PageDef `json:"pages"`
 }
 
@@ -717,6 +722,9 @@ func NewMultiFormFromDef(def MultiFormDef) (*MultiForm, error) {
 	}
 	if def.EscCancel {
 		mf.WithEscCancel()
+	}
+	if def.EscConfirm {
+		mf.WithEscConfirm()
 	}
 	if def.Messages != nil {
 		mf.WithMessages(*def.Messages)

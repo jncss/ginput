@@ -641,6 +641,7 @@ form := ginput.NewForm()
 | `WithSubmitKey(key byte)` | Submit trigger key (default `'\r'` = Enter) |
 | `WithSubmitFn(n int)` | F-key 1–12 as submit trigger; Enter always advances |
 | `WithEscCancel()` | Esc cancels the form, like Ctrl-C. By default it does nothing |
+| `WithEscConfirm()` | The same, but if the user has changed something Esc has to be pressed twice |
 | `WithStayOnForm(clearKeys ...string)` | Keep form active after each submit (see [Stay-on-form](#stay-on-form-mode-and-onsubmit)) |
 | `Focus(key string)` | Field to focus after stay-on-form redraw |
 | `OnEnter(key string, fn)` | Callback fired when focus arrives at a field (see [Field callbacks](#field-callbacks)) |
@@ -682,11 +683,26 @@ by the names given when the fields were added. Labels and separators are omitted
 | **Shift-Tab** / **↑** | Previous field (circular) |
 | **Enter** | Next field; submit on last field (or always advance if a custom submit key is set) |
 | **Ctrl-C** | `ErrInterrupt` |
-| **Esc** | Nothing, or `ErrInterrupt` after `WithEscCancel`. If a list is open, it only closes the list |
+| **Esc** | Nothing, or `ErrInterrupt` after `WithEscCancel` or `WithEscConfirm`. If a list is open, it only closes the list |
 | **Ctrl-D** | `ErrEOF` (not if the active field is a text field with text or a number other than zero) |
 
 All single-field editing keys (←/→, Home, End, Ctrl-A/E/K/U,
 Backspace, Delete) apply to the active field.
+
+### Cancelling with Esc
+
+`WithEscCancel` makes Esc cancel the form at once. With `WithEscConfirm`, if the
+user has changed something the status line asks first:
+
+```
+Name: Anna Puig
+
+There are changes: press Esc again to discard them
+```
+
+Esc again cancels the form, and any other key goes on editing. What a callback
+writes with `SetValue` in a field that the user has not touched is not a change,
+and neither is a field left again as it was. Ctrl-C never asks.
 
 ### Basic example
 
@@ -779,6 +795,7 @@ var catala = ginput.Messages{
     File:      "El fitxer no existeix",
     Folder:    "La carpeta no existeix",
     Extension: "El nom del fitxer ha d'acabar en {extensions}",
+    Discard:   "Hi ha canvis: torneu a prémer Esc per descartar-los",
     Yes:       "Sí",
     No:        "No",
 }
@@ -798,6 +815,7 @@ form.WithMessages(catala)
 | `File` | `file` | The file does not exist |
 | `Folder` | `folder` | The folder does not exist |
 | `Extension` | `extension` | The name of the file must end in {extensions} |
+| `Discard` | `discard` | There are changes: press Esc again to discard them |
 | `Yes` | `yes` | Yes |
 | `No` | `no` | No |
 
@@ -1285,6 +1303,7 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | `submitKey` | int | ASCII code of the submit key (0 = Enter) |
 | `submitFn` | int | F-key number 1–12 as submit trigger |
 | `escCancel` | bool | Esc cancels the form, like Ctrl-C |
+| `escConfirm` | bool | The same, but pressed twice if there are changes |
 | `fields` | array | Field definitions (see below) |
 
 ### Field JSON keys
@@ -1574,6 +1593,7 @@ Reads from `os.Stdin`, writes to `os.Stdout`.
 | `WithSubmitKey(key byte) *MultiForm` | Override the submit byte (default `\r`) |
 | `WithSubmitFn(n int) *MultiForm` | Use function key F*n* as the submit trigger |
 | `WithEscCancel() *MultiForm` | Esc cancels the form from any page, like Ctrl-C |
+| `WithEscConfirm() *MultiForm` | The same, but pressed twice if any page has changes |
 | `WithStayOnForm() *MultiForm` | Stay active after each submit (exit only on Ctrl-C / Ctrl-D / OnSubmit error other than `Invalid`) |
 | `Focus(pageKey, fieldKey string) *MultiForm` | Focus target after a stay-on-form redraw |
 
@@ -1624,7 +1644,7 @@ Errors: the same as in a `Form` (see [Errors](#errors)).
 | PageUp | Previous page (wraps) |
 | Enter | Advance field; on last field of a non-last page moves to next page; on last field of last page submits |
 | Ctrl-C | Return `ErrInterrupt` |
-| Esc | Return `ErrInterrupt`, only after `WithEscCancel` |
+| Esc | Return `ErrInterrupt`, only after `WithEscCancel` or `WithEscConfirm` |
 | Ctrl-D | Return `ErrEOF` (not if the active field is a text field with text or a number other than zero) |
 
 ---
@@ -1705,6 +1725,7 @@ After creation you can chain any of the builder methods before calling `Read()`.
 | `submitKey` | int | ASCII code of the submit key (0 or omit = Enter / `\r`) |
 | `submitFn` | int | F-key number 1–12 as submit trigger (ignored when `submitKey` ≠ 0) |
 | `escCancel` | bool | Esc cancels the form, like Ctrl-C |
+| `escConfirm` | bool | The same, but pressed twice if there are changes |
 | `pages` | array | Ordered list of page definitions (see below) |
 
 #### Page JSON keys (`PageDef`)
@@ -1851,6 +1872,7 @@ ginput/
 ├── formvalues.go    ← SaveValues / LoadValues / LoadAndApplyDefaults, and the same for MultiForm
 ├── fnkeys.go        ← F1–F12 key sequences
 ├── keyreader.go     ← splits terminal input into single keys
+├── esc.go           ← cancelling with Esc
 ├── inputready_*.go  ← waits for the rest of a key, on each system
 ├── multiform.go     ← MultiForm + Page
 ├── README.md        ← this file
