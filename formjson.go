@@ -36,7 +36,7 @@ type FieldDef struct {
 	Negative    bool     `json:"negative"`            // numeric: allow negative values
 	Brackets    bool     `json:"brackets"`
 	Field       bool     `json:"field"`
-	Placeholder string   `json:"placeholder"` // single rune as string; omit for default ('_')
+	Placeholder string   `json:"placeholder"` // single rune as string; omit for default (continuous underline)
 	Mask        string   `json:"mask"`        // single rune as string; omit or "" for no mask
 	Default     string   `json:"default"`
 	Validators  []string `json:"validators,omitempty"` // validator expressions applied to text fields

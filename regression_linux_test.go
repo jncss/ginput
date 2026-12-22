@@ -215,3 +215,65 @@ func TestStatusAutoClearKeepsKeys(t *testing.T) {
 		t.Errorf("status not cleared: %q", f.statusMsg)
 	}
 }
+
+// SetValue before Read was overwritten by the configured default.
+func TestSetValueBeforeRead(t *testing.T) {
+	t.Parallel()
+	tt := newTestTerm(t)
+	f := NewForm().
+		Add("text", New(10).WithDefault("def")).
+		AddNumeric("num", NewNumeric(5, 0).WithDefault("1")).
+		Add("other", New(10).WithDefault("def"))
+	f.SetValue("text", "set")
+	f.SetValue("num", "42")
+	for _, want := range []map[string]string{
+		{"text": "set", "num": "42", "other": "def"},
+		{"text": "def", "num": "1", "other": "def"}, // only for one Read
+	} {
+		// Changes made by a callback do not leak into the next Read.
+		f.OnSubmit(func(map[string]string) error { f.SetValue("other", "leak"); return nil })
+		if got, err := tt.form(f, "\t\t\r"); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("Form: got %v, %v; want %v", got, err, want)
+		}
+	}
+
+	mf := NewMultiForm().
+		AddPage(NewPage("one").Add("k", New(10))).
+		AddPage(NewPage("two").Add("k", New(10).WithDefault("def")))
+	mf.SetValue("two", "k", "set")
+	for _, two := range []string{"set", "def"} {
+		want := map[string]map[string]string{"one": {"k": ""}, "two": {"k": two}}
+		if got, err := tt.multiForm(mf, "\r\r"); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("MultiForm: got %v, %v; want %v", got, err, want)
+		}
+	}
+}
+
+// Moving the cursor allowed text that the validators should reject.
+func TestValidatorsWhenInsertingBeforeText(t *testing.T) {
+	t.Parallel()
+	tt := newTestTerm(t)
+	const home, left = "\x1b[H", "\x1b[D"
+	for _, c := range []struct {
+		name       string
+		validator  func(rune, []rune) bool
+		keys, want string
+	}{
+		{"integer, digit before sign", ValidInteger(), "-5" + home + "3", "-5"},
+		{"integer, digit after sign", ValidInteger(), "-5" + left + "3", "-35"},
+		{"integer, no sign", ValidInteger(), "5" + home + "3", "35"},
+		{"decimal, digit before sign", ValidDecimal(','), "-1,5" + home + "3", "-1,5"},
+		{"decimal, separator before digits", ValidDecimal(','), "15" + left + ",", "1,5"},
+		{"decimal, second separator", ValidDecimal(','), "1,5" + home + ",", "1,5"},
+		{"combined", ValidAll(ValidASCII, ValidInteger()), "-5" + home + "3", "-5"},
+		{"digits", ValidDigits, "12" + home + "3", "312"},
+	} {
+		if got := tt.text(New(10).WithValidator(c.validator), c.keys+"\r"); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+	// Text that was already invalid (from a default) does not block editing.
+	if got := tt.text(New(10).WithDefault("abc").WithValidator(ValidDigits), home+"1\r"); got != "1abc" {
+		t.Errorf("invalid default: got %q, want 1abc", got)
+	}
+}

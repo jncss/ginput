@@ -212,6 +212,9 @@ func (inp *Input) WithPlaceholder(r rune) *Input {
 // WithValidator sets a function called before each character is inserted.
 // If it returns false the character is silently rejected.
 // The function receives the candidate rune and the current buffer contents.
+// When a character is inserted before others, the function is also called for
+// each of those with the text that would then precede it, and the insertion is
+// rejected if it makes any of them invalid (e.g. a digit before a minus sign).
 // Returns the same *Input so calls can be chained.
 func (inp *Input) WithValidator(fn func(rune, []rune) bool) *Input {
 	inp.validator = fn
@@ -354,7 +357,7 @@ func (inp *Input) handleKey(b []byte, buf *[]rune, cursor *int, w *bufio.Writer)
 		if len(*buf) < inp.maxLen {
 			r, size := utf8.DecodeRune(b)
 			if r != utf8.RuneError && size > 0 && r >= 32 {
-				if inp.validator == nil || inp.validator(r, *buf) {
+				if inp.accepts(r, *buf, *cursor) {
 					*buf = append(*buf, 0)
 					copy((*buf)[*cursor+1:], (*buf)[*cursor:])
 					(*buf)[*cursor] = r
@@ -438,6 +441,29 @@ func ClearScreen(w io.Writer) {
 }
 
 // ── internal helpers ─────────────────────────────────────────────────────────
+
+// accepts reports whether the validator allows inserting r into buf at cursor.
+func (inp *Input) accepts(r rune, buf []rune, cursor int) bool {
+	if inp.validator == nil {
+		return true
+	}
+	if !inp.validator(r, buf) {
+		return false
+	}
+	if cursor == len(buf) {
+		return true
+	}
+	// The validator does not know the position of r, so check that the runes
+	// after it, if valid until now, still are.
+	after := make([]rune, 0, len(buf)+1)
+	after = append(append(append(after, buf[:cursor]...), r), buf[cursor:]...)
+	for i := cursor; i < len(buf); i++ {
+		if inp.validator(buf[i], buf[:i]) && !inp.validator(buf[i], after[:i+1]) {
+			return false
+		}
+	}
+	return true
+}
 
 func (inp *Input) promptRuneLen() int {
 	return utf8.RuneCountInString(inp.prompt)

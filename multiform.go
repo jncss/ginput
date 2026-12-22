@@ -384,7 +384,8 @@ func (mf *MultiForm) GetValue(pageKey, fieldKey string) string {
 }
 
 // SetValue sets the runtime value of the named field on the named page.
-// No-op if the page or field is not found.
+// No-op if the page or field is not found. When called before Read, the value
+// replaces the configured default as the initial value of the next Read only.
 func (mf *MultiForm) SetValue(pageKey, fieldKey, val string) {
 	for _, p := range mf.pages {
 		if p.key == pageKey {
@@ -677,8 +678,9 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		if len(p.form.entries) == 0 {
 			p.form.AddSeparator()
 		}
+		p.form.beginRead()
+		defer p.form.endRead()
 		for _, e := range p.form.entries {
-			e.field.fieldInit()
 			e.field.setMarginLeft(mf.offsetX + p.form.contentOffsetX + e.offsetX)
 		}
 		if ph := pageHeaderLines(p); ph > mf.maxPHLines {

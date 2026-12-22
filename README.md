@@ -73,9 +73,9 @@ text, err := ginput.New(20).
 | Method | Description |
 |---|---|
 | `WithPrompt(s string)` | Text displayed before the field |
-| `WithField()` | Shows placeholder characters up to `maxLen` |
+| `WithField()` | Shows the empty positions up to `maxLen` (enabled by default) |
 | `WithBrackets()` | Surrounds the field with `[` `]`; implicitly enables `WithField` |
-| `WithPlaceholder(r rune)` | Rune for empty positions (default `'_'`) |
+| `WithPlaceholder(r rune)` | Rune for empty positions (default: a continuous underline) |
 | `WithMask(r rune)` | Replaces each typed character with the given rune (e.g. `'*'`). `0` to disable |
 | `WithDefault(val string)` | Pre-fills the field (truncated if longer than `maxLen`) |
 | `WithValidator(fn func(rune, []rune) bool)` | Per-rune filter; returns `false` to reject |
@@ -209,6 +209,8 @@ results, _ := ginput.NewForm().
 
 Validators are `func(rune, []rune) bool` functions passed to `WithValidator`.
 They receive the candidate rune and the current buffer; return `false` to reject.
+When inserting before existing text, the characters that follow are checked
+again, so that for example no digit can be placed before a minus sign.
 
 ### Predefined validators
 
@@ -813,7 +815,7 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | `negative` | bool | numeric | Allow negative values |
 | `brackets` | bool | text, numeric | Surround with `[` `]` |
 | `field` | bool | text | Show empty positions without brackets |
-| `placeholder` | string | text | Single character for empty positions |
+| `placeholder` | string | text | Single character for empty positions (default: a continuous underline) |
 | `mask` | string | text | Single character mask (e.g. `"*"`) |
 | `default` | string | text, numeric | Pre-filled value |
 | `validators` | []string | text | Validator expressions (AND-combined) |
@@ -1065,6 +1067,9 @@ func (mf *MultiForm) SetValue(pageKey, fieldKey, val string)
 func (mf *MultiForm) GetPage(key string) *Page
 func (mf *MultiForm) ClearScreen()
 ```
+
+`SetValue` can also be called before `Read` (here and in `Form`): the value is
+then used instead of the default for the next `Read` only.
 
 #### `Read() (map[string]map[string]string, error)`
 

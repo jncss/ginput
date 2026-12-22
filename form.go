@@ -70,6 +70,7 @@ func (f *textField) fieldKey(b []byte, w *bufio.Writer) keyResult {
 type formEntry struct {
 	key         string
 	field       formField
+	preset      bool                                       // set by SetValue before Read: the next Read keeps the value
 	interactive bool                                       // false for Label and separatorField entries
 	offsetX     int                                        // extra left offset for this field only (added to form-level offsets)
 	onEnter     func(key string, values map[string]string) // fired when focus arrives
@@ -188,6 +189,7 @@ func (s *separatorField) fieldRenderClean(_ *bufio.Writer)             {}
 // the OnSubmit callback returns an error other than a ValidationError.
 type Form struct {
 	entries        []*formEntry
+	reading        bool // Read is running
 	onSubmit       func(map[string]string) error
 	in             *os.File
 	out            io.Writer
@@ -481,6 +483,8 @@ func (f *Form) GetValue(key string) string {
 // For text fields the string is clamped to the field's maxLen; for numeric
 // fields it is parsed the same way as WithDefault.
 // If key is not found or the field is not interactive, the call is a no-op.
+// When called before Read, the value replaces the configured default as the
+// initial value of the next Read only.
 // When called from a field callback (OnEnter, OnExit, OnChange) the field is
 // redrawn automatically after the callback returns. When called from OnSubmit
 // or OnFn/OnCtrl the new value is visible from the next keypress.
@@ -488,6 +492,7 @@ func (f *Form) SetValue(key string, val string) {
 	for _, e := range f.entries {
 		if e.key == key && e.interactive {
 			e.field.fieldSetValue(val)
+			e.preset = !f.reading
 			return
 		}
 	}
@@ -722,10 +727,8 @@ func (f *Form) Read() (map[string]string, error) {
 	w := bufio.NewWriter(f.out)
 	n := len(f.entries)
 
-	// Initialise each field from its configured default value.
-	for _, e := range f.entries {
-		e.field.fieldInit()
-	}
+	f.beginRead()
+	defer f.endRead()
 
 	// Apply margin offsets: form-level + content-level + per-field.
 	for _, e := range f.entries {
@@ -1042,6 +1045,20 @@ func (f *Form) finalRender(w *bufio.Writer, active int) {
 		fmt.Fprint(w, "\r\n")
 	}
 }
+
+// beginRead initialises each field from its configured default value, unless
+// SetValue already gave it a value for this Read.
+func (f *Form) beginRead() {
+	f.reading = true
+	for _, e := range f.entries {
+		if !e.preset {
+			e.field.fieldInit()
+		}
+		e.preset = false
+	}
+}
+
+func (f *Form) endRead() { f.reading = false }
 
 // fieldIndex returns the index of the interactive field with the given key,
 // or -1 if there is none.

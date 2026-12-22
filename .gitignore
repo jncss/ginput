@@ -10,6 +10,7 @@
 
 # Output of go build on the example programs
 example/main
+example/example
 example/json/json
 example/json/form_values.json
 example/mysql/mysql_create
