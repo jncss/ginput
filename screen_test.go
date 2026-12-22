@@ -5,6 +5,9 @@ import (
 	"testing"
 )
 
+// wideTail marks the second cell of a double-width character.
+const wideTail = -1
+
 // vt replays terminal output on a small screen, supporting only the control
 // sequences used by this package.
 type vt struct {
@@ -51,13 +54,35 @@ func (v *vt) write(t *testing.T, out string) {
 				t.Fatalf("unsupported sequence ESC [ %d %c", n, rs[i])
 			}
 		default:
-			for len(v.rows[v.row]) <= v.col {
+			// Deliberately independent of runeWidth: just the ranges used in tests.
+			width := 1
+			switch {
+			case r >= 0x300 && r <= 0x36f:
+				continue // combining mark: drawn over the previous cell
+			case r >= 0x2e80 && r <= 0xff60, r >= 0x1f300:
+				width = 2
+			}
+			for len(v.rows[v.row]) < v.col+width {
 				v.rows[v.row] = append(v.rows[v.row], ' ')
 			}
 			v.rows[v.row][v.col] = r
-			v.col++
+			if width == 2 {
+				v.rows[v.row][v.col+1] = wideTail
+			}
+			v.col += width
 		}
 	}
+}
+
+// rowText returns the visible text of a row, without trailing spaces.
+func rowText(row []rune) string {
+	var sb strings.Builder
+	for _, r := range row {
+		if r != wideTail {
+			sb.WriteRune(r)
+		}
+	}
+	return strings.TrimRight(sb.String(), " ")
 }
 
 // checkScreen replays out on a terminal of the given height, starting on its
@@ -68,7 +93,7 @@ func checkScreen(t *testing.T, out string, height int, want ...string) {
 	v.write(t, out)
 	var got []string
 	for _, r := range v.rows {
-		if s := strings.TrimRight(string(r), " "); s != "" {
+		if s := rowText(r); s != "" {
 			got = append(got, s)
 		}
 	}

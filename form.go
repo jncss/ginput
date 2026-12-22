@@ -142,13 +142,8 @@ func (l *Label) fieldRender(w *bufio.Writer) {
 	labelText, msgText := l.label, l.text
 	if cols := termColsOrZero(int(os.Stdout.Fd())); cols > 0 {
 		avail := cols - l.marginLeft
-		labelRunes := []rune(labelText)
-		if len(labelRunes) >= avail {
-			labelText = string(labelRunes[:avail])
-			msgText = ""
-		} else {
-			msgText = truncateLine(msgText, avail-len(labelRunes))
-		}
+		labelText = cutToWidth(labelText, avail)
+		msgText = cutToWidth(msgText, avail-textWidth(labelText))
 	}
 	colorWrap(w, l.labelColor, labelText)
 	colorWrap(w, l.textColor, msgText)

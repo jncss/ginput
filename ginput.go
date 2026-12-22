@@ -80,17 +80,13 @@ func termColsOrZero(fd int) int {
 	return cols
 }
 
-// truncateLine truncates s to at most maxCols visible rune columns.
+// truncateLine truncates s to at most maxCols terminal columns.
 // If maxCols <= 0 the string is returned unchanged.
 func truncateLine(s string, maxCols int) string {
 	if maxCols <= 0 {
 		return s
 	}
-	runes := []rune(s)
-	if len(runes) <= maxCols {
-		return s
-	}
-	return string(runes[:maxCols])
+	return cutToWidth(s, maxCols)
 }
 
 // colorWrap writes c's escape code, the text s, and the reset sequence to w.
@@ -167,9 +163,10 @@ func (inp *Input) WithMask(mask rune) *Input {
 }
 
 // WithField enables the fixed-width field display: the input area always
-// occupies maxLen columns, with typed characters followed by a continuous
-// underline for the remaining positions (or a custom rune if WithPlaceholder
-// has been called).
+// occupies at least maxLen columns, with typed characters followed by a
+// continuous underline for the remaining columns (or a custom rune if
+// WithPlaceholder has been called). It grows if wide characters, such as CJK
+// or emoji, need more than that.
 // Returns the same *Input so calls can be chained.
 func (inp *Input) WithField() *Input {
 	inp.showField = true
@@ -293,12 +290,12 @@ func (inp *Input) handleKey(b []byte, buf *[]rune, cursor *int, w *bufio.Writer)
 	// ── Ctrl-A → Home ────────────────────────────────────────────────────────
 	case n == 1 && b[0] == 1:
 		*cursor = 0
-		inp.moveCursorAbs(w, inp.promptRuneLen()+inp.bracketOffset())
+		inp.moveCursor(w, *buf, *cursor)
 
 	// ── Ctrl-E → End ─────────────────────────────────────────────────────────
 	case n == 1 && b[0] == 5:
 		*cursor = len(*buf)
-		inp.moveCursorAbs(w, inp.promptRuneLen()+inp.bracketOffset()+*cursor)
+		inp.moveCursor(w, *buf, *cursor)
 
 	// ── Ctrl-K → kill to end ─────────────────────────────────────────────────
 	case n == 1 && b[0] == 11:
@@ -313,7 +310,6 @@ func (inp *Input) handleKey(b []byte, buf *[]rune, cursor *int, w *bufio.Writer)
 
 	// ── ANSI escape sequences ─────────────────────────────────────────────────
 	case n >= 3 && b[0] == 27 && b[1] == '[':
-		base := inp.promptRuneLen() + inp.bracketOffset()
 		switch b[2] {
 		case 'A': // ↑ up arrow → previous field
 			return keyUp
@@ -322,28 +318,28 @@ func (inp *Input) handleKey(b []byte, buf *[]rune, cursor *int, w *bufio.Writer)
 		case 'D': // ← left arrow
 			if *cursor > 0 {
 				*cursor--
-				inp.moveCursorAbs(w, base+*cursor)
+				inp.moveCursor(w, *buf, *cursor)
 			}
 		case 'C': // → right arrow
 			if *cursor < len(*buf) {
 				*cursor++
-				inp.moveCursorAbs(w, base+*cursor)
+				inp.moveCursor(w, *buf, *cursor)
 			}
 		case 'H': // Home (xterm)
 			*cursor = 0
-			inp.moveCursorAbs(w, base)
+			inp.moveCursor(w, *buf, *cursor)
 		case 'F': // End (xterm)
 			*cursor = len(*buf)
-			inp.moveCursorAbs(w, base+*cursor)
+			inp.moveCursor(w, *buf, *cursor)
 		case '1': // Home (rxvt: ESC [ 1 ~)
 			if n >= 4 && b[3] == '~' {
 				*cursor = 0
-				inp.moveCursorAbs(w, base)
+				inp.moveCursor(w, *buf, *cursor)
 			}
 		case '4': // End (rxvt: ESC [ 4 ~)
 			if n >= 4 && b[3] == '~' {
 				*cursor = len(*buf)
-				inp.moveCursorAbs(w, base+*cursor)
+				inp.moveCursor(w, *buf, *cursor)
 			}
 		case '3': // Delete key: ESC [ 3 ~
 			if n >= 4 && b[3] == '~' && *cursor < len(*buf) {
@@ -465,8 +461,12 @@ func (inp *Input) accepts(r rune, buf []rune, cursor int) bool {
 	return true
 }
 
-func (inp *Input) promptRuneLen() int {
-	return utf8.RuneCountInString(inp.prompt)
+// bufWidth returns the number of columns that buf occupies in the field.
+func (inp *Input) bufWidth(buf []rune) int {
+	if inp.mask != 0 {
+		return len(buf) * runeWidth(inp.mask)
+	}
+	return textWidth(string(buf))
 }
 
 // bracketOffset returns 1 when brackets are enabled (accounts for the leading '[').
@@ -504,7 +504,9 @@ func (inp *Input) redrawClean(w io.Writer, buf []rune) {
 
 // redraw repaints the full input line and repositions the cursor at `cursor`.
 func (inp *Input) redraw(w io.Writer, buf []rune, cursor int) {
-	fmt.Fprint(w, "\r")
+	// Erase first, because the previous text may have been wider. Erasing at the
+	// end would remove the last character of a field that ends at the margin.
+	fmt.Fprint(w, "\r\033[K")
 	if inp.marginLeft > 0 {
 		fmt.Fprintf(w, "\033[%dC", inp.marginLeft)
 	}
@@ -523,37 +525,33 @@ func (inp *Input) redraw(w io.Writer, buf []rune, cursor int) {
 		fmt.Fprint(w, string(buf))
 	}
 	if inp.showField {
-		remaining := inp.maxLen - len(buf)
+		// Fill up to maxLen columns. Wide characters use up the fill faster, and
+		// the field only grows when the text itself is wider than that.
+		remaining := inp.maxLen - inp.bufWidth(buf)
 		if remaining > 0 {
 			if inp.placeholder == 0 {
 				// Default: continuous underline on spaces.
 				fmt.Fprintf(w, "\033[4m%s\033[24m", strings.Repeat(" ", remaining))
 			} else {
-				for i := 0; i < remaining; i++ {
-					fmt.Fprintf(w, "%c", inp.placeholder)
-				}
+				pw := max(runeWidth(inp.placeholder), 1)
+				fmt.Fprint(w, strings.Repeat(string(inp.placeholder), remaining/pw), strings.Repeat(" ", remaining%pw))
 			}
 		}
 		if inp.showBrackets {
 			fmt.Fprint(w, "]")
 		}
-		if inp.inputColor != "" {
-			fmt.Fprint(w, colorReset)
-		}
-	} else {
-		if inp.inputColor != "" {
-			fmt.Fprint(w, colorReset)
-		}
-		fmt.Fprint(w, "\033[K")
 	}
-	inp.moveCursorAbs(w, inp.promptRuneLen()+inp.bracketOffset()+cursor)
+	if inp.inputColor != "" {
+		fmt.Fprint(w, colorReset)
+	}
+	inp.moveCursor(w, buf, cursor)
 }
 
-// moveCursorAbs positions the terminal cursor at column col (0-based),
-// offset by the field's marginLeft.
-func (inp *Input) moveCursorAbs(w io.Writer, col int) {
+// moveCursor positions the terminal cursor on the rune of buf at index cursor.
+func (inp *Input) moveCursor(w io.Writer, buf []rune, cursor int) {
 	fmt.Fprint(w, "\r")
-	if total := inp.marginLeft + col; total > 0 {
+	total := inp.marginLeft + textWidth(inp.prompt) + inp.bracketOffset() + inp.bufWidth(buf[:cursor])
+	if total > 0 {
 		fmt.Fprintf(w, "\033[%dC", total)
 	}
 }

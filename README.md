@@ -61,6 +61,12 @@ text, err := ginput.New(20).
 
 `Input` is a single-line text field limited to a fixed number of runes.
 
+The limit counts characters, not columns: double-width characters (CJK, emoji)
+count as one. The field is drawn `maxLen` columns wide and grows only if the
+text needs more. Emoji made of several runes (skin tones, families, flags)
+count as several characters, and the cursor may be off on terminals that draw
+them as one.
+
 ### Constructor
 
 | Function | Description |
@@ -1297,6 +1303,7 @@ ginput/
 ├── validators.go    ← predefined validators
 ├── numeric.go       ← NumericInput
 ├── form.go          ← Form + Label + status line
+├── width.go         ← display width of characters (CJK, emoji, combining marks)
 ├── validation.go    ← Invalid / InvalidPage / ValidationError
 ├── formjson.go      ← NewFormFromJSON / NewFormFromDef
 ├── formvalues.go    ← SaveValues / LoadValues / LoadAndApplyDefaults

@@ -183,10 +183,6 @@ func (n *NumericInput) Read() (string, error) {
 
 // ── internal helpers ──────────────────────────────────────────────────────────
 
-func (n *NumericInput) promptRuneLen() int {
-	return utf8.RuneCountInString(n.prompt)
-}
-
 func (n *NumericInput) bracketOffset() int {
 	if n.showBrackets {
 		return 1
@@ -350,7 +346,7 @@ func (n *NumericInput) render(w *bufio.Writer, value numValue) {
 	}
 	fmt.Fprint(w, "\033[K")
 	// position cursor at the rightmost digit column
-	col := n.promptRuneLen() + n.bracketOffset() + n.fieldWidth()
+	col := textWidth(n.prompt) + n.bracketOffset() + n.fieldWidth()
 	fmt.Fprint(w, "\r")
 	if total := n.marginLeft + col; total > 0 {
 		fmt.Fprintf(w, "\033[%dC", total)
