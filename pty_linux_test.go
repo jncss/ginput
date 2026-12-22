@@ -45,6 +45,14 @@ func newTestTerm(t *testing.T) *testTerm {
 	return &testTerm{t: t, keyboard: keyboard, tty: tty}
 }
 
+func (tt *testTerm) setRows(rows int) {
+	tt.t.Helper()
+	size := [4]uint16{uint16(rows), 80}
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, tt.keyboard.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&size))); errno != 0 {
+		tt.t.Fatalf("set terminal size: %v", errno)
+	}
+}
+
 func (tt *testTerm) send(s string) {
 	tt.t.Helper()
 	if _, err := tt.keyboard.WriteString(s); err != nil {

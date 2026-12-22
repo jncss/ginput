@@ -437,6 +437,32 @@ Result (`.` = space):
   Status message                  ← status line (SetStatus / WithStatusColor)
 ```
 
+### Forms taller than the terminal
+
+If the form does not fit on the terminal, only part of the fields is shown and
+they scroll to follow the cursor, while the header, footer and status line stay
+in place. Two extra rows tell how many rows are hidden above and below:
+
+```
+Registration
+
+↑ 3
+City:    [Girona______________]
+Zip:     [17001_]
+Country: [Spain_______________]
+↓ 5
+
+Tab/↑↓ to navigate
+```
+
+When the form ends, all its fields are printed. On very short terminals the
+header scrolls away to leave space for the fields. A form with only labels is
+scrolled with **↑** / **↓** and closed with **Enter**. All this also applies to
+each page of a `MultiForm`.
+
+The terminal height is read when `Read` starts; resizing the terminal while the
+form is open is not supported yet.
+
 ---
 
 ## Labels and separators
@@ -1303,6 +1329,7 @@ ginput/
 ├── validators.go    ← predefined validators
 ├── numeric.go       ← NumericInput
 ├── form.go          ← Form + Label + status line
+├── viewport.go      ← scrolling of forms taller than the terminal
 ├── width.go         ← display width of characters (CJK, emoji, combining marks)
 ├── validation.go    ← Invalid / InvalidPage / ValidationError
 ├── formjson.go      ← NewFormFromJSON / NewFormFromDef

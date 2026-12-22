@@ -13,7 +13,12 @@ const wideTail = -1
 type vt struct {
 	rows     [][]rune
 	row, col int
+	history  [][]rune // rows scrolled out of the screen
 }
+
+// newVT returns a screen of the given height with the cursor on the last row,
+// as after running commands in a terminal for a while.
+func newVT(height int) *vt { return &vt{rows: make([][]rune, height), row: height - 1} }
 
 func (v *vt) write(t *testing.T, out string) {
 	t.Helper()
@@ -24,6 +29,7 @@ func (v *vt) write(t *testing.T, out string) {
 			v.col = 0
 		case '\n':
 			if v.row++; v.row == len(v.rows) { // scroll
+				v.history = append(v.history, v.rows[0])
 				v.rows = append(v.rows[1:], nil)
 				v.row--
 			}
@@ -38,9 +44,13 @@ func (v *vt) write(t *testing.T, out string) {
 			}
 			switch rs[i] {
 			case 'A':
-				v.row = max(v.row-n, 0)
+				if v.row -= n; v.row < 0 {
+					t.Fatalf("cursor moved %d rows above the screen", -v.row)
+				}
 			case 'B':
-				v.row = min(v.row+n, len(v.rows)-1)
+				if v.row += n; v.row >= len(v.rows) {
+					t.Fatalf("cursor moved %d rows below the screen", v.row-len(v.rows)+1)
+				}
 			case 'C':
 				v.col += n
 			case 'K':
@@ -48,6 +58,11 @@ func (v *vt) write(t *testing.T, out string) {
 					v.rows[v.row] = nil
 				} else if v.col < len(v.rows[v.row]) {
 					v.rows[v.row] = v.rows[v.row][:v.col]
+				}
+			case 'J':
+				v.rows[v.row] = v.rows[v.row][:min(v.col, len(v.rows[v.row]))]
+				for i := v.row + 1; i < len(v.rows); i++ {
+					v.rows[i] = nil
 				}
 			case 'm':
 			default:
@@ -85,18 +100,24 @@ func rowText(row []rune) string {
 	return strings.TrimRight(sb.String(), " ")
 }
 
+// nonBlank returns the text of the rows that are not blank.
+func nonBlank(rows [][]rune) []string {
+	var texts []string
+	for _, r := range rows {
+		if s := rowText(r); s != "" {
+			texts = append(texts, s)
+		}
+	}
+	return texts
+}
+
 // checkScreen replays out on a terminal of the given height, starting on its
 // last row, and compares the result without blank lines and trailing spaces.
 func checkScreen(t *testing.T, out string, height int, want ...string) {
 	t.Helper()
-	v := &vt{rows: make([][]rune, height), row: height - 1}
+	v := newVT(height)
 	v.write(t, out)
-	var got []string
-	for _, r := range v.rows {
-		if s := rowText(r); s != "" {
-			got = append(got, s)
-		}
-	}
+	got := nonBlank(v.rows)
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("screen:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}

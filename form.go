@@ -82,7 +82,7 @@ type formEntry struct {
 
 // staticKey handles keys for non-editable items. They only receive keys when
 // there is no interactive field to focus, where the form must still be able to
-// be confirmed or cancelled.
+// be confirmed, cancelled, or scrolled.
 func staticKey(b []byte) keyResult {
 	if len(b) == 1 {
 		switch b[0] {
@@ -92,7 +92,17 @@ func staticKey(b []byte) keyResult {
 			return keyInterrupt
 		case byteCtrlD:
 			return keyEOF
+		case '\t':
+			return keyNext
 		}
+	}
+	switch string(b) {
+	case "\x1b[A":
+		return keyUp
+	case "\x1b[B":
+		return keyDown
+	case "\x1b[Z":
+		return keyPrev
 	}
 	return keyNone
 }
@@ -184,7 +194,9 @@ func (s *separatorField) fieldRenderClean(_ *bufio.Writer)             {}
 // the OnSubmit callback returns an error other than a ValidationError.
 type Form struct {
 	entries        []*formEntry
-	reading        bool // Read is running
+	reading        bool      // Read is running
+	view           fieldView // visible entries, computed when Read starts
+	marksOffsetX   int       // left margin of the hidden-entries rows
 	onSubmit       func(map[string]string) error
 	in             *os.File
 	out            io.Writer
@@ -578,6 +590,30 @@ func (f *Form) OnCtrl(char byte, fn func(map[string]string) error) *Form {
 	return f
 }
 
+// headerLines returns the number of terminal lines occupied by a header
+// (including a blank separator line), or 0 when it is empty.
+func headerLines(header string) int {
+	if header == "" {
+		return 0
+	}
+	return strings.Count(header, "\n") + 2
+}
+
+// mayShowStatus reports whether the status area is or may become visible: any
+// callback can set a message.
+func (f *Form) mayShowStatus() bool {
+	return f.hasStatus || f.onSubmit != nil || len(f.fnHandlers) > 0 || len(f.ctrlHandlers) > 0 || f.hasFieldCallbacks()
+}
+
+func (f *Form) hasFieldCallbacks() bool {
+	for _, e := range f.entries {
+		if e.onEnter != nil || e.onExit != nil || e.onChange != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // footerExtraLines returns the number of terminal lines occupied by the footer
 // (including a blank separator line), or 0 when no footer is set.
 func (f *Form) footerExtraLines() int {
@@ -622,11 +658,9 @@ func (f *Form) updateStatusLine(w *bufio.Writer, active int) {
 	if !f.hasStatus {
 		return
 	}
-	n := len(f.entries)
-	// Distance from the active-field row to the status content row:
-	//   n fields end at row n-1; blank-sep at n; footer at n+1..n+footerLines;
-	//   blank-sep before status at n+footerExtraLines(); status at n+footerExtraLines()+1.
-	dist := n + f.footerExtraLines() + 1 - active
+	// Distance from the active-field row to the status content row: the rest of
+	// the fields, the footer, and a blank separator.
+	dist := f.view.rows() + f.footerExtraLines() + 1 - f.view.row(active)
 	fmt.Fprintf(w, "\033[%dB", dist) // move down to status row
 	f.printStatusContent(w)
 	fmt.Fprintf(w, "\033[%dA", dist)       // move back up to active-field row
@@ -720,7 +754,6 @@ func (f *Form) Read() (map[string]string, error) {
 	defer term.Restore(fd, oldState) //nolint:errcheck
 
 	w := bufio.NewWriter(f.out)
-	n := len(f.entries)
 
 	f.beginRead()
 	defer f.endRead()
@@ -729,6 +762,16 @@ func (f *Form) Read() (map[string]string, error) {
 	for _, e := range f.entries {
 		e.field.setMarginLeft(f.offsetX + f.contentOffsetX + e.offsetX)
 	}
+
+	// If the terminal is too short, only part of the fields is shown at a time.
+	otherRows := f.footerExtraLines() + 1 // 1 for the cursor below the form
+	if f.mayShowStatus() {
+		otherRows += 2
+	}
+	f.view = newFieldView(len(f.entries), fieldRowLimit(len(f.entries), termRowsOrZero(fd), headerLines(f.header), otherRows))
+	f.marksOffsetX = f.offsetX + f.contentOffsetX
+	first := f.firstActive()
+	f.scrollTo(first)
 
 	// ── Initial render ────────────────────────────────────────────────────────
 	// Emit blank lines for vertical offset.
@@ -741,12 +784,7 @@ func (f *Form) Read() (map[string]string, error) {
 		fmt.Fprint(w, "\r\n")
 		fmt.Fprint(w, "\r\n")
 	}
-	// Draw all N fields, each terminated with \r\n.  Cursor ends up at column 0
-	// on the line below the last field (line N, 0-indexed from top).
-	for _, e := range f.entries {
-		e.field.fieldRender(w)
-		fmt.Fprint(w, "\r\n")
-	}
+	f.drawFields(w)
 	// Draw the optional footer below the fields.
 	if f.footer != "" {
 		fmt.Fprint(w, "\r\n")
@@ -759,13 +797,8 @@ func (f *Form) Read() (map[string]string, error) {
 		f.printStatusContent(w)
 		fmt.Fprint(w, "\r\n")
 	}
-	// Move up to reach row 0.
-	fmt.Fprintf(w, "\033[%dA", n+f.footerExtraLines()+f.statusExtraLines())
-	// Move down to the first interactive field and redraw it.
-	first := f.firstActive()
-	if first > 0 {
-		fmt.Fprintf(w, "\033[%dB", first)
-	}
+	// Move up to the first interactive field and redraw it.
+	moveRows(w, f.view.row(first)-f.view.rows()-f.footerExtraLines()-f.statusExtraLines())
 	f.entries[first].field.fieldRender(w)
 	w.Flush()
 
@@ -897,7 +930,7 @@ func (f *Form) Read() (map[string]string, error) {
 		switch result {
 		case keyConfirm:
 			// Enter is the submit key: submit only on the last interactive field.
-			if f.isEnterSubmit() && active == f.lastActive() {
+			if f.isEnterSubmit() && f.isLast(active) {
 				if done, results, err := submit(); done {
 					return results, err
 				}
@@ -978,7 +1011,14 @@ func (f *Form) lastActive() int {
 	return 0
 }
 
+// isLast reports whether Enter on the entry at index cur completes the form.
+func (f *Form) isLast(cur int) bool {
+	return cur == f.lastActive() || !f.entries[cur].interactive
+}
+
 // nextActive returns the index of the next interactive entry after cur (wrapping).
+// Without interactive entries it returns the first one hidden below, if any, so
+// that long texts can be scrolled.
 func (f *Form) nextActive(cur int) int {
 	n := len(f.entries)
 	for i := 1; i <= n; i++ {
@@ -987,10 +1027,14 @@ func (f *Form) nextActive(cur int) int {
 			return idx
 		}
 	}
+	if below := f.view.top + f.view.height; f.view.scroll && below < n {
+		return below
+	}
 	return cur
 }
 
 // prevActive returns the index of the previous interactive entry before cur (wrapping).
+// Without interactive entries it returns the first one hidden above, if any.
 func (f *Form) prevActive(cur int) int {
 	n := len(f.entries)
 	for i := 1; i <= n; i++ {
@@ -999,36 +1043,39 @@ func (f *Form) prevActive(cur int) int {
 			return idx
 		}
 	}
+	if f.view.scroll && f.view.top > 0 {
+		return f.view.top - 1
+	}
 	return cur
 }
 
-// moveTo moves the terminal cursor from field from to field to (by row delta)
-// and redraws the target field to position the cursor at the right column.
+// moveTo moves the terminal cursor from field from to field to, scrolling the
+// view if needed, and redraws the target field to position the cursor at the
+// right column.
 func (f *Form) moveTo(w *bufio.Writer, from, to int) {
-	delta := to - from
-	if delta > 0 {
-		fmt.Fprintf(w, "\033[%dB", delta)
-	} else if delta < 0 {
-		fmt.Fprintf(w, "\033[%dA", -delta)
+	row := f.view.row(from)
+	if f.scrollTo(to) {
+		moveRows(w, -row)
+		f.drawFields(w)
+		row = f.view.rows()
 	}
-	e := f.entries[to]
-	e.field.fieldRender(w)
+	moveRows(w, f.view.row(to)-row)
+	f.entries[to].field.fieldRender(w)
 }
 
 // finalRender moves the cursor to field 0, redraws every field without
 // placeholder/bracket decorations, and leaves the cursor on a new line
 // below the last field.
 func (f *Form) finalRender(w *bufio.Writer, active int) {
-	if active > 0 {
-		fmt.Fprintf(w, "\033[%dA", active)
-	}
-	for i, e := range f.entries {
-		e.field.fieldRenderClean(w)
-		if i < len(f.entries)-1 {
+	moveRows(w, -f.view.row(active))
+	if f.view.scroll {
+		f.drawAllClean(w)
+	} else {
+		for _, e := range f.entries {
+			e.field.fieldRenderClean(w)
 			fmt.Fprint(w, "\r\n")
 		}
 	}
-	fmt.Fprint(w, "\r\n")
 	if f.footer != "" {
 		fmt.Fprint(w, "\r\n")
 		f.printIndented(w, f.footerColor, f.footer)
@@ -1125,17 +1172,9 @@ func (f *Form) resetAndStay(w *bufio.Writer, active int) int {
 // redraw repaints everything below the header, with the cursor on row active,
 // and leaves the cursor on the target field.
 func (f *Form) redraw(w *bufio.Writer, active, target int) {
-	// Move cursor to field 0.
-	if active > 0 {
-		fmt.Fprintf(w, "\033[%dA", active)
-	}
-	fmt.Fprint(w, "\r")
-
-	// Redraw all fields.
-	for _, e := range f.entries {
-		e.field.fieldRender(w)
-		fmt.Fprint(w, "\r\n")
-	}
+	moveRows(w, -f.view.row(active))
+	f.scrollTo(target)
+	f.drawFields(w)
 	// Redraw footer (static content, but must traverse it to reach the status area).
 	if f.footer != "" {
 		fmt.Fprint(w, "\r\n")
@@ -1149,11 +1188,8 @@ func (f *Form) redraw(w *bufio.Writer, active, target int) {
 		fmt.Fprint(w, "\r\n")
 	}
 
-	// Move back up to row 0 and down to the target field.
-	fmt.Fprintf(w, "\033[%dA", len(f.entries)+f.footerExtraLines()+f.statusExtraLines())
-	if target > 0 {
-		fmt.Fprintf(w, "\033[%dB", target)
-	}
+	// Move back up to the target field.
+	moveRows(w, f.view.row(target)-f.view.rows()-f.footerExtraLines()-f.statusExtraLines())
 	f.entries[target].field.fieldRender(w)
 }
 

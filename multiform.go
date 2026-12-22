@@ -191,7 +191,7 @@ type MultiForm struct {
 
 	// computed at Read() start for fixed-layout rendering
 	maxPHLines int // max page-header rows across all pages
-	maxFields  int // max field count across all pages
+	fieldRows  int // rows of the fields area, the same for all pages
 }
 
 // NewMultiForm creates an empty MultiForm that reads from os.Stdin and writes
@@ -420,18 +420,26 @@ func (mf *MultiForm) collectAll() map[string]map[string]string {
 // pageHeaderLines returns the number of terminal rows a page header occupies
 // (text lines + 1 blank separator line), or 0 when the page has no header.
 func pageHeaderLines(p *Page) int {
-	if p.pageHeader == "" {
-		return 0
-	}
-	return strings.Count(p.pageHeader, "\n") + 2 // content lines + 1 blank separator
+	return headerLines(p.pageHeader)
 }
 
 // globalHeaderLines returns the number of rows used by the global header.
 func (mf *MultiForm) globalHeaderLines() int {
-	if mf.header == "" {
-		return 0
+	return headerLines(mf.header)
+}
+
+// mayShowStatus reports whether the status area is or may become visible: any
+// callback can set a message.
+func (mf *MultiForm) mayShowStatus() bool {
+	if mf.hasStatus || mf.onSubmit != nil || mf.onPageChange != nil || len(mf.fnHandlers) > 0 || len(mf.ctrlHandlers) > 0 {
+		return true
 	}
-	return strings.Count(mf.header, "\n") + 2
+	for _, p := range mf.pages {
+		if p.form.hasFieldCallbacks() {
+			return true
+		}
+	}
+	return false
 }
 
 func (mf *MultiForm) footerExtraLines() int {
@@ -449,21 +457,20 @@ func (mf *MultiForm) statusExtraLines() int {
 }
 
 // totalRowsFixed returns the fixed total height of the form area (identical
-// for all pages because it uses maxPHLines / maxFields instead of per-page
+// for all pages because it uses maxPHLines / fieldRows instead of per-page
 // values).
 func (mf *MultiForm) totalRowsFixed() int {
 	return mf.globalHeaderLines() +
 		mf.maxPHLines +
-		mf.maxFields +
+		mf.fieldRows +
 		mf.footerExtraLines() +
 		mf.statusExtraLines()
 }
 
-// fieldRow returns the absolute row index (0-based from the top of the render
-// area) of field at fieldIdx.  This is the same value for every page because
-// the per-page header area is always padded to maxPHLines rows.
-func (mf *MultiForm) fieldRow(fieldIdx int) int {
-	return mf.globalHeaderLines() + mf.maxPHLines + fieldIdx
+// fieldRow returns the row index (0-based from the top of the render area) of
+// the field at fieldIdx of page p, which must be visible.
+func (mf *MultiForm) fieldRow(p *Page, fieldIdx int) int {
+	return mf.globalHeaderLines() + mf.maxPHLines + p.form.view.row(fieldIdx)
 }
 
 func (mf *MultiForm) printIndented(w *bufio.Writer, c Color, text string) {
@@ -503,7 +510,7 @@ func (mf *MultiForm) updateStatusLine(w *bufio.Writer, p *Page, activeFieldIdx i
 	if !mf.hasStatus {
 		return
 	}
-	curRow := mf.fieldRow(activeFieldIdx)
+	curRow := mf.fieldRow(p, activeFieldIdx)
 	if !mf.statusDrawn {
 		// First message in a form drawn without a status area: add its rows,
 		// scrolling the terminal if the form is at the bottom.
@@ -511,8 +518,8 @@ func (mf *MultiForm) updateStatusLine(w *bufio.Writer, p *Page, activeFieldIdx i
 		fmt.Fprintf(w, "\033[%dB\r\n\r\n\033[%dA", below, below+2)
 		mf.statusDrawn = true
 	}
-	// Status is always at: globalHeader + maxPHLines + maxFields + footerExtra + 1
-	statusRow := mf.globalHeaderLines() + mf.maxPHLines + mf.maxFields + mf.footerExtraLines() + 1
+	// Status is always at: globalHeader + maxPHLines + fieldRows + footerExtra + 1
+	statusRow := mf.globalHeaderLines() + mf.maxPHLines + mf.fieldRows + mf.footerExtraLines() + 1
 	dist := statusRow - curRow
 	if dist > 0 {
 		fmt.Fprintf(w, "\033[%dB", dist)
@@ -534,7 +541,7 @@ func (mf *MultiForm) updateStatusLine(w *bufio.Writer, p *Page, activeFieldIdx i
 //
 //	global header  (always the same height)
 //	page-header area padded to maxPHLines rows
-//	fields area     padded to maxFields rows
+//	fields area     padded to fieldRows rows
 //	footer          (always the same height)
 //	status          (always the same height)
 //
@@ -555,15 +562,12 @@ func (mf *MultiForm) renderPage(w *bufio.Writer, p *Page) {
 	for i := phLines; i < mf.maxPHLines; i++ {
 		fmt.Fprint(w, "\033[2K\r\n")
 	}
-	// Fields area – padded to maxFields rows so footer and status always
-	// appear at the same position across all pages.
-	for _, e := range p.form.entries {
-		e.field.fieldRender(w)
-		fmt.Fprint(w, "\r\n")
-	}
-	for i := len(p.form.entries); i < mf.maxFields; i++ {
-		fmt.Fprint(w, "\033[2K\r\n")
-	}
+	mf.drawFieldsArea(w, p)
+	mf.drawFooter(w)
+}
+
+// drawFooter draws the global footer and the status area.
+func (mf *MultiForm) drawFooter(w *bufio.Writer) {
 	// Footer.
 	if mf.footer != "" {
 		fmt.Fprint(w, "\r\n")
@@ -579,13 +583,21 @@ func (mf *MultiForm) renderPage(w *bufio.Writer, p *Page) {
 	}
 }
 
+// drawFieldsArea draws the visible fields of p, padded to fieldRows rows so that
+// the footer and status always appear at the same position across all pages.
+func (mf *MultiForm) drawFieldsArea(w *bufio.Writer, p *Page) {
+	p.form.drawFields(w)
+	for i := p.form.view.rows(); i < mf.fieldRows; i++ {
+		fmt.Fprint(w, "\033[2K\r\n")
+	}
+}
+
 // clearAndRenderPage redraws only the variable area (page-header + fields)
 // for newPage without touching the global header, footer, or status line.
-// The cursor moves from row activeFieldIdx to the field target of newPage.
-func (mf *MultiForm) clearAndRenderPage(w *bufio.Writer, newPage *Page, activeFieldIdx, target int) {
+// The cursor moves from row curRow to the field target of newPage.
+func (mf *MultiForm) clearAndRenderPage(w *bufio.Writer, newPage *Page, curRow, target int) {
 	// Move cursor up to the start of the variable area (first row after the
 	// global header).
-	curRow := mf.fieldRow(activeFieldIdx)
 	varAreaTop := mf.globalHeaderLines()
 	dist := curRow - varAreaTop
 	if dist > 0 {
@@ -604,22 +616,11 @@ func (mf *MultiForm) clearAndRenderPage(w *bufio.Writer, newPage *Page, activeFi
 		fmt.Fprint(w, "\033[2K\r\n")
 	}
 
-	// Fields, padded to maxFields.
-	for _, e := range newPage.form.entries {
-		fmt.Fprint(w, "\033[2K\r") // clear line before rendering
-		e.field.fieldRender(w)
-		fmt.Fprint(w, "\r\n")
-	}
-	for i := len(newPage.form.entries); i < mf.maxFields; i++ {
-		fmt.Fprint(w, "\033[2K\r\n")
-	}
+	newPage.form.scrollTo(target)
+	mf.drawFieldsArea(w, newPage)
 
-	// Cursor is now at fieldRow(maxFields) = first row of footer.
-	// Move up to the target field.
-	distUp := mf.maxFields - target
-	if distUp > 0 {
-		fmt.Fprintf(w, "\033[%dA", distUp)
-	}
+	// Cursor is now on the first row of the footer. Move up to the target field.
+	moveRows(w, newPage.form.view.row(target)-mf.fieldRows)
 	fmt.Fprint(w, "\r")
 	newPage.form.entries[target].field.fieldRender(w)
 }
@@ -671,6 +672,8 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 	// Apply offsets and init all fields on all pages before rendering.
 	// Also compute fixed-layout dimensions (max page-header rows and max
 	// field count) so all pages share the same viewport height.
+	mf.maxPHLines = 0
+	maxFields := 0
 	for _, p := range mf.pages {
 		p.form.in = mf.in
 		p.form.out = mf.out
@@ -686,9 +689,20 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		if ph := pageHeaderLines(p); ph > mf.maxPHLines {
 			mf.maxPHLines = ph
 		}
-		if n := len(p.form.entries); n > mf.maxFields {
-			mf.maxFields = n
+		if n := len(p.form.entries); n > maxFields {
+			maxFields = n
 		}
+	}
+
+	// If the terminal is too short, only part of the fields is shown at a time.
+	otherRows := mf.maxPHLines + mf.footerExtraLines() + 1 // 1 for the cursor below the form
+	if mf.mayShowStatus() {
+		otherRows += 2
+	}
+	mf.fieldRows = min(maxFields, fieldRowLimit(maxFields, termRowsOrZero(fd), mf.globalHeaderLines(), otherRows))
+	for _, p := range mf.pages {
+		p.form.view = newFieldView(len(p.form.entries), mf.fieldRows)
+		p.form.marksOffsetX = mf.offsetX + p.form.contentOffsetX
 	}
 
 	// Vertical offset (blank lines above the form).
@@ -699,19 +713,12 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 	// Initial render of the first page.
 	activePage := 0
 	p := mf.pages[activePage]
+	activeField := p.form.firstActive()
+	p.form.scrollTo(activeField)
 	mf.renderPage(w, p)
 
-	// Move cursor back to top of render area, then down to first field.
-	totalRows := mf.totalRowsFixed()
-	if totalRows > 0 {
-		fmt.Fprintf(w, "\033[%dA", totalRows)
-	}
-	fmt.Fprint(w, "\r")
-	activeField := p.form.firstActive()
-	targetRow := mf.fieldRow(activeField)
-	if targetRow > 0 {
-		fmt.Fprintf(w, "\033[%dB", targetRow)
-	}
+	// Move the cursor back up to the first field.
+	moveRows(w, mf.fieldRow(p, activeField)-mf.totalRowsFixed())
 	p.form.entries[activeField].field.fieldRender(w)
 	w.Flush()
 
@@ -759,20 +766,21 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 	// page and leaves the cursor below the form.
 	finalRender := func() {
 		// Move up to the first field row.
-		curRow := mf.fieldRow(activeField)
-		firstFieldRow := mf.fieldRow(0)
-		dist := curRow - firstFieldRow
-		if dist > 0 {
-			fmt.Fprintf(w, "\033[%dA", dist)
-		}
+		moveRows(w, -p.form.view.row(activeField))
 		fmt.Fprint(w, "\r")
+		if p.form.view.scroll {
+			// Replace the visible part with the whole page.
+			p.form.drawAllClean(w)
+			mf.drawFooter(w)
+			return
+		}
 		// Clean-render all fields of the current page.
 		for _, e := range p.form.entries {
 			e.field.fieldRenderClean(w)
 			fmt.Fprint(w, "\r\n")
 		}
 		// Advance past padding rows, footer, and status to end of form area.
-		remainingRows := (mf.maxFields - len(p.form.entries)) +
+		remainingRows := (mf.fieldRows - len(p.form.entries)) +
 			mf.footerExtraLines() + mf.statusExtraLines()
 		for i := 0; i < remainingRows; i++ {
 			fmt.Fprint(w, "\r\n")
@@ -788,7 +796,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		if e := oldPage.form.entries[activeField]; e.onExit != nil {
 			e.onExit(e.key, oldPage.form.collect())
 		}
-		mf.clearAndRenderPage(w, mf.pages[newIdx], activeField, newField)
+		mf.clearAndRenderPage(w, mf.pages[newIdx], mf.fieldRow(oldPage, activeField), newField)
 		activeField = newField
 		activePage = newIdx
 		p = mf.pages[activePage]
@@ -814,7 +822,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 	showInvalid := func(invalid *ValidationError) {
 		page, field := mf.findInvalid(invalid, activePage, activeField)
 		if page == activePage && field == activeField {
-			mf.clearAndRenderPage(w, p, activeField, field)
+			mf.clearAndRenderPage(w, p, mf.fieldRow(p, activeField), field)
 		} else {
 			moveTo(page, field, page != activePage)
 		}
@@ -967,14 +975,14 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		switch result {
 		case keyConfirm:
 			// Enter as submit: only when on the last field of the last page.
-			if isEnterSubmit() && activePage == len(mf.pages)-1 && activeField == p.form.lastActive() {
+			if isEnterSubmit() && activePage == len(mf.pages)-1 && p.form.isLast(activeField) {
 				if done, results, err := submit(); done {
 					return results, err
 				}
 				continue
 			}
 			// On the last field of a non-last page: advance to next page.
-			if isEnterSubmit() && activeField == p.form.lastActive() && activePage < len(mf.pages)-1 {
+			if isEnterSubmit() && p.form.isLast(activeField) && activePage < len(mf.pages)-1 {
 				switchPage(activePage + 1)
 				w.Flush()
 				continue
