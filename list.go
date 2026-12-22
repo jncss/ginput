@@ -1,4 +1,4 @@
-// Package ginput – listBox: the drop-down list of SelectInput and FileInput.
+// Package ginput – listBox: the drop-down list of SelectInput, MultiSelectInput and FileInput.
 package ginput
 
 import (
@@ -42,6 +42,7 @@ type listBox struct {
 	free       bool  // Enter and Tab are also valid when nothing matches
 
 	labels  []string
+	marks   []bool   // options marked with [x]; nil = without marks
 	hidden  []bool   // options shown only if the filter starts with a dot; can be nil
 	initial int      // option selected without a filter
 	folded  []string // labels as compared with the filter
@@ -175,8 +176,19 @@ func (b *listBox) draw(w *bufio.Writer, cols int) {
 	if b.note != "" {
 		counter = " " + b.note
 	}
+	labelWidth := b.width
+	if b.marks != nil {
+		labelWidth += len("[x] ")
+		marked := 0
+		for _, m := range b.marks {
+			if m {
+				marked++
+			}
+		}
+		counter += fmt.Sprintf("  [x] %d", marked)
+	}
 	column, drawn := b.drawFirst(w, string(b.filter), counter, cols)
-	indent, width := b.indent, b.width
+	indent, width := b.indent, labelWidth
 	if cols > 0 { // a long prompt must not hide the options
 		width = min(width, max(cols-2, 1))
 		indent = max(0, min(indent, cols-width-2))
@@ -191,7 +203,13 @@ func (b *listBox) draw(w *bufio.Writer, cols int) {
 		if indent > 0 {
 			fmt.Fprintf(w, "\033[%dC", indent)
 		}
-		label := cutToWidth(b.labels[b.matches[i]], width)
+		label := b.labels[b.matches[i]]
+		if b.marks != nil && b.marks[b.matches[i]] {
+			label = "[x] " + label
+		} else if b.marks != nil {
+			label = "[ ] " + label
+		}
+		label = cutToWidth(label, width)
 		label += strings.Repeat(" ", width-textWidth(label))
 		if i == b.current {
 			colorWrap(w, b.inputColor, "\033[7m> "+label+"\033[27m")

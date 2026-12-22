@@ -38,6 +38,9 @@ func TestNotTerminal(t *testing.T) {
 		"DateInput": func(in *os.File, out io.Writer) (any, error) {
 			return NewDate("YYYY-MM-DD").WithInput(in).WithOutput(out).Read()
 		},
+		"MultiSelectInput": func(in *os.File, out io.Writer) (any, error) {
+			return NewMultiSelect("a").WithInput(in).WithOutput(out).Read()
+		},
 		"FileInput": func(in *os.File, out io.Writer) (any, error) { return NewFile().WithInput(in).WithOutput(out).Read() },
 		"Form": func(in *os.File, out io.Writer) (any, error) {
 			return NewForm().Add("k", New(5)).WithInput(in).WithOutput(out).Read()

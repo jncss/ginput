@@ -38,8 +38,9 @@ func (r Rule) Message(text string) Rule {
 }
 
 // Required rejects an empty field: a text field without text (or only spaces),
-// a numeric field with zero, a date field without a date, a list with an option whose value is empty, or a
-// yes/no field answered no.
+// a numeric field with zero, a date field without a date, a list with an option
+// whose value is empty, a multiple selection without marks, or a yes/no field
+// answered no.
 func Required() Rule {
 	return Rule{required: true, text: func(m Messages) string { return m.Required }}
 }

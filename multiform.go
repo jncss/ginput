@@ -90,6 +90,14 @@ func (p *Page) AddFile(key string, fi *FileInput) *Page {
 	return p
 }
 
+// AddMultiSelect appends a field to mark any number of options of a list. See
+// Form.AddMultiSelect.
+// Returns the same *Page for chaining.
+func (p *Page) AddMultiSelect(key string, m *MultiSelectInput) *Page {
+	p.form.AddMultiSelect(key, m)
+	return p
+}
+
 // AddBool appends a yes/no field to the page. Its value is "true" or "false".
 // Returns the same *Page for chaining.
 func (p *Page) AddBool(key string, b *BoolInput) *Page {

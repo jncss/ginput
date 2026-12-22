@@ -301,6 +301,20 @@ func (f *Form) AddSelect(key string, s *SelectInput) *Form {
 	return f
 }
 
+// AddMultiSelect appends a field to mark any number of options of a list. Its
+// value has those of the marked options separated by commas (see SplitValues).
+// Returns the same *Form so calls can be chained.
+func (f *Form) AddMultiSelect(key string, m *MultiSelectInput) *Form {
+	if f.labelColor != "" && m.sel.promptColor == "" {
+		m.WithPromptColor(f.labelColor)
+	}
+	if f.inputColor != "" && m.sel.inputColor == "" {
+		m.WithInputColor(f.inputColor)
+	}
+	f.entries = append(f.entries, &formEntry{key: key, field: &multiField{m: m}, interactive: true})
+	return f
+}
+
 // AddBool appends a yes/no field to the form. Its value is "true" or "false".
 // Returns the same *Form so calls can be chained.
 func (f *Form) AddBool(key string, b *BoolInput) *Form {
@@ -570,7 +584,8 @@ func (f *Form) GetValue(key string) string {
 // fields it is parsed the same way as WithDefault. For select fields it must be
 // the value of an option, for yes/no fields "true" or "false", and for date
 // fields YYYY-MM-DD or empty; other values are ignored. For file fields it is a
-// path, which is shown in its shortest form.
+// path, which is shown in its shortest form, and for multiple selection fields
+// the values separated by commas (see JoinValues).
 // If key is not found or the field is not interactive, the call is a no-op.
 // When called before Read, the value replaces the configured default as the
 // initial value of the next Read only.

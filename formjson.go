@@ -22,6 +22,10 @@ import (
 //	{ "key": "size", "type": "select", "prompt": "Size: ", "default": "m",
 //	  "options": [ { "value": "s", "label": "Small" }, { "value": "m", "label": "Medium" } ] }
 //
+// JSON example (multiple selection; the default has the values separated by commas):
+//
+//	{ "key": "extras", "type": "multiselect", "prompt": "Extras: ", "options": ["wifi", "parking"], "default": "wifi" }
+//
 // JSON example (yes/no; the default is "true" or "false"):
 //
 //	{ "key": "news", "type": "bool", "prompt": "Newsletter: ", "default": "true", "yesLabel": "Yes", "noLabel": "No" }
@@ -43,7 +47,7 @@ import (
 //	{ "type": "separator" }
 type FieldDef struct {
 	Key         string   `json:"key"`
-	Type        string   `json:"type"` // "text" (default), "numeric", "select", "bool", "date", "file", "folder", "label", or "separator"
+	Type        string   `json:"type"` // "text" (default), "numeric", "select", "multiselect", "bool", "date", "file", "folder", "label", or "separator"
 	Prompt      string   `json:"prompt"`
 	Text        string   `json:"text,omitempty"`      // label: message content
 	TextColor   string   `json:"textColor,omitempty"` // label: ANSI color for message
@@ -56,8 +60,8 @@ type FieldDef struct {
 	Placeholder string   `json:"placeholder"` // single rune as string; omit for default (continuous underline)
 	Mask        string   `json:"mask"`        // single rune as string; omit or "" for no mask
 	Default     string   `json:"default"`
-	Options     []Option `json:"options,omitempty"`    // select: the choices
-	ListRows    int      `json:"listRows,omitempty"`   // select: open the options as a list with up to this many rows (see WithList); file, folder: rows of the list
+	Options     []Option `json:"options,omitempty"`    // select, multiselect: the choices
+	ListRows    int      `json:"listRows,omitempty"`   // select: open the options as a list with up to this many rows (see WithList); multiselect, file, folder: rows of the list
 	YesLabel    string   `json:"yesLabel,omitempty"`   // bool: text for true (default "Yes")
 	NoLabel     string   `json:"noLabel,omitempty"`    // bool: text for false (default "No")
 	Validators  []string `json:"validators,omitempty"` // validator expressions applied to text fields
@@ -72,7 +76,7 @@ type FieldDef struct {
 	Extensions  []string `json:"extensions,omitempty"` // file: accepted endings of the name, e.g. ".csv"
 	New         bool     `json:"new,omitempty"`        // file: accept one that does not exist
 	Hidden      bool     `json:"hidden,omitempty"`     // file, folder: list also those that start with a dot
-	Width       int      `json:"width,omitempty"`      // file, folder: columns of the field (default 40)
+	Width       int      `json:"width,omitempty"`      // file, folder, multiselect: columns of the field
 	PromptColor string   `json:"promptColor,omitempty"`
 	InputColor  string   `json:"inputColor,omitempty"`
 	OffsetX     int      `json:"offsetX,omitempty"` // extra left-column margin for this field only
@@ -349,6 +353,34 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 				f.WithFieldOffset(fd.Key, fd.OffsetX)
 			}
 
+		case "multiselect":
+			if len(fd.Options) == 0 {
+				return nil, fmt.Errorf("ginput: field %q: options are required for multiselect type", fd.Key)
+			}
+			m := NewMultiSelect().WithPrompt(fd.Prompt).WithDefault(SplitValues(fd.Default)...)
+			for _, o := range fd.Options {
+				if o.Value == "" {
+					return nil, fmt.Errorf("ginput: field %q: the options of multiselect type need a value", fd.Key)
+				}
+				m.WithOption(o.Value, o.Label)
+			}
+			if fd.ListRows > 0 {
+				m.WithList(fd.ListRows)
+			}
+			if fd.Width > 0 {
+				m.WithWidth(fd.Width)
+			}
+			if fd.PromptColor != "" {
+				m.WithPromptColor(parseJSONColor(fd.PromptColor))
+			}
+			if fd.InputColor != "" {
+				m.WithInputColor(parseJSONColor(fd.InputColor))
+			}
+			f.AddMultiSelect(fd.Key, m)
+			if fd.OffsetX != 0 {
+				f.WithFieldOffset(fd.Key, fd.OffsetX)
+			}
+
 		case "date":
 			d, err := newDateFromDef(&fd)
 			if err != nil {
@@ -408,7 +440,7 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 			f.AddSeparator()
 
 		default:
-			return nil, fmt.Errorf("ginput: field %q: unknown type %q (want \"text\", \"numeric\", \"select\", \"bool\", \"date\", \"file\", \"folder\", \"label\", or \"separator\")", fd.Key, fd.Type)
+			return nil, fmt.Errorf("ginput: field %q: unknown type %q (want \"text\", \"numeric\", \"select\", \"multiselect\", \"bool\", \"date\", \"file\", \"folder\", \"label\", or \"separator\")", fd.Key, fd.Type)
 		}
 		if fd.Type == "label" || fd.Type == "separator" {
 			continue

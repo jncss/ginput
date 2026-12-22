@@ -316,6 +316,62 @@ drawn again when it is closed. A `▼` after the field tells that it can be open
 While the list is open the other keys of the form, such as the submit key and those
 of `OnFn` and `OnCtrl`, have no effect.
 
+### Multiple selection
+
+`MultiSelectInput` lets the user mark any number of options. The field shows the
+marked ones, and its list has a box for each option:
+
+```
+Extras: < Wifi, Parking            > 2/4 ▼
+```
+```
+Extras: <                          > 2/4  [x] 2
+          [x] Wifi
+        > [ ] Breakfast
+          [x] Parking
+          [ ] Pool
+```
+
+```go
+// Without a form the list is open from the start.
+extras, err := ginput.NewMultiSelect("wifi", "breakfast", "parking").WithPrompt("Extras: ").Read() // a []string
+```
+
+```go
+// In a form the value is a string, such as "wifi,parking".
+form.AddMultiSelect("extras", ginput.NewMultiSelect().
+    WithPrompt("Extras: ").
+    WithOption("wifi", "Wifi").
+    WithOption("parking", "Parking").
+    WithDefault("wifi"))
+
+results, err := form.Read()
+for _, extra := range ginput.SplitValues(results["extras"]) { … }
+```
+
+```json
+{ "key": "extras", "type": "multiselect", "prompt": "Extras: ", "options": ["wifi", "parking"], "default": "wifi,parking" }
+```
+
+| Key in the list | Action |
+|---|---|
+| **Space** | Mark or unmark the option |
+| **Ctrl-A** | Mark all the options shown, or unmark them if all are marked |
+| text | Filter; after marking an option, start a new filter |
+| **Enter** | Accept the marks and close the list |
+| **Tab** / **Shift-Tab** | The same, and go to the next / previous field |
+| **Esc** | Close the list and leave the marks as they were |
+
+The other keys are those of [long lists](#long-lists). In the field, Space or the
+start of a label open the list.
+
+- Values are in the order of the list. `SplitValues` and `JoinValues` convert them
+  from and to a string; a comma inside a value is written `\,`.
+- `WithList(rows)` sets the rows of the list (default 10), and `WithWidth(cols)` the
+  width of the field (by default what all labels need, up to 40).
+- Options must have a value that is not empty.
+- With the rule `Required`, at least one option must be marked.
+
 ### Required options
 
 An option is always selected. To make the user choose one, start with an empty
@@ -567,6 +623,7 @@ form := ginput.NewForm()
 | `Add(key string, *Input) *Form` | Appends a text field |
 | `AddNumeric(key string, *NumericInput) *Form` | Appends a numeric field |
 | `AddSelect(key string, *SelectInput) *Form` | Appends a list to choose from |
+| `AddMultiSelect(key string, *MultiSelectInput) *Form` | Appends a list to mark any number of options |
 | `AddBool(key string, *BoolInput) *Form` | Appends a yes/no field |
 | `AddDate(key string, *DateInput) *Form` | Appends a date field |
 | `AddFile(key string, *FileInput) *Form` | Appends a field for the path of a file or folder |
@@ -672,7 +729,7 @@ form.
 
 | Rule | The value must |
 |---|---|
-| `Required()` | Not be empty: some text, a number other than zero, a date, an option with a value, or *yes* |
+| `Required()` | Not be empty: some text, a number other than zero, a date, an option with a value, some mark, or *yes* |
 | `MinLen(n int)` | Have at least `n` characters |
 | `Pattern(expr string)` | Match the whole regular expression (panics if it is not valid) |
 | `Email()` | Look like an e-mail address |
@@ -1232,7 +1289,7 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | Key | Type | Applies to | Description |
 |---|---|---|---|
 | `key` | string | all fields | Field identifier (required except for labels) |
-| `type` | string | all | `"text"` (default), `"numeric"`, `"select"`, `"bool"`, `"date"`, `"file"`, `"folder"`, `"label"`, `"separator"` |
+| `type` | string | all | `"text"` (default), `"numeric"`, `"select"`, `"multiselect"`, `"bool"`, `"date"`, `"file"`, `"folder"`, `"label"`, `"separator"` |
 | `prompt` | string | all except separator | Text before the field |
 | `maxLen` | int | text | Maximum runes (required, ≥ 1) |
 | `maxIntegers` | int | numeric | Max integer digits (≥ 1) |
@@ -1242,15 +1299,15 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | `field` | bool | text | Show empty positions without brackets |
 | `placeholder` | string | text, date | Single character for empty positions (default: a continuous underline; in dates, the letters of the format) |
 | `mask` | string | text | Single character mask (e.g. `"*"`) |
-| `default` | string | all fields | Initial value; for bool `"true"` or `"false"`, for date `"YYYY-MM-DD"` or `"today"`. An invalid date or a value that is not in `options` is ignored |
-| `options` | []option | select | Choices (required): strings, or objects with `value` and `label` |
+| `default` | string | all fields | Initial value; for bool `"true"` or `"false"`, for date `"YYYY-MM-DD"` or `"today"`. for multiselect the values separated by commas. An invalid date or a value that is not in `options` is ignored |
+| `options` | []option | select, multiselect | Choices (required): strings, or objects with `value` and `label` |
 | `listRows` | int | select | Lets the user open the options as a [list](#long-lists) with up to this many rows |
-| `listRows` | int | file, folder | Rows of the list (default 10) |
+| `listRows` | int | multiselect, file, folder | Rows of the list (default 10) |
 | `dir` | string | file, folder | Folder where the list starts (default: the current directory) |
 | `extensions` | []string | file | Accepted endings of the name, e.g. `[".csv"]` |
 | `new` | bool | file | Accept also a file that does not exist |
 | `hidden` | bool | file, folder | List always the files that start with a dot |
-| `width` | int | file, folder | Columns of the field (default 40) |
+| `width` | int | multiselect, file, folder | Columns of the field (default 40; for multiselect, up to 40) |
 | `yesLabel`, `noLabel` | string | bool | Texts for true and false (default `"Yes"`, `"No"`) |
 | `validators` | []string | text | Validator expressions (AND-combined) |
 | `required` | bool | all fields | Reject an empty field on submit (see [Field rules](#field-rules)) |
@@ -1448,6 +1505,7 @@ The same field methods available on `Form` are mirrored on `Page`:
 | `Add(key string, inp *Input) *Page` | Text field |
 | `AddNumeric(key string, n *NumericInput) *Page` | Numeric field |
 | `AddSelect(key string, s *SelectInput) *Page` | List to choose from |
+| `AddMultiSelect(key string, m *MultiSelectInput) *Page` | List to mark any number of options |
 | `AddBool(key string, b *BoolInput) *Page` | Yes/no field |
 | `AddDate(key string, d *DateInput) *Page` | Date field |
 | `AddFile(key string, fi *FileInput) *Page` | Path of a file or folder |
@@ -1775,7 +1833,8 @@ ginput/
 ├── rules.go         ← field rules: Required, MinLen, Pattern, Email, Date, Check
 ├── messages.go      ← Messages: texts shown by the package, to translate them
 ├── choice.go        ← SelectInput + BoolInput
-├── list.go          ← drop-down list of SelectInput and FileInput
+├── multiselect.go   ← MultiSelectInput, SplitValues, JoinValues
+├── list.go          ← drop-down list of SelectInput, MultiSelectInput and FileInput
 ├── date.go          ← DateInput
 ├── file.go          ← FileInput
 ├── form.go          ← Form + Label + status line

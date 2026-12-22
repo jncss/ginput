@@ -296,18 +296,18 @@ func (s *SelectInput) counter(i int) string {
 
 // render draws the prompt and the current option, with the cursor on its label.
 func (s *SelectInput) render(w *bufio.Writer, current int) {
-	s.renderBox(w, s.label(current), s.counter(current))
+	s.renderBox(w, s.label(current), s.labelWidth(), s.counter(current))
 }
 
-// renderBox draws the prompt and the field with the given text and counter, and
-// leaves the cursor at the start of the text.
-func (s *SelectInput) renderBox(w *bufio.Writer, text, counter string) {
+// renderBox draws the prompt and the field with the given text, in a space of
+// width columns, and counter. It leaves the cursor at the start of the text.
+func (s *SelectInput) renderBox(w *bufio.Writer, text string, width int, counter string) {
 	fmt.Fprint(w, "\r\033[K", noWrap)
 	if s.marginLeft > 0 {
 		fmt.Fprintf(w, "\033[%dC", s.marginLeft)
 	}
 	colorWrap(w, s.promptColor, s.prompt)
-	fill := strings.Repeat(" ", s.labelWidth()-textWidth(text))
+	fill := strings.Repeat(" ", max(0, width-textWidth(text)))
 	colorWrap(w, s.inputColor, "< \033[4m"+text+fill+"\033[24m >")
 	if counter != "" {
 		colorWrap(w, "\033[2m", counter)
@@ -318,12 +318,17 @@ func (s *SelectInput) renderBox(w *bufio.Writer, text, counter string) {
 
 // renderClean draws only the prompt and the label of the current option.
 func (s *SelectInput) renderClean(w *bufio.Writer, current int) {
+	s.renderText(w, s.label(current))
+}
+
+// renderText draws only the prompt and text.
+func (s *SelectInput) renderText(w *bufio.Writer, text string) {
 	fmt.Fprint(w, "\r\033[K")
 	if s.marginLeft > 0 {
 		fmt.Fprintf(w, "\033[%dC", s.marginLeft)
 	}
 	colorWrap(w, s.promptColor, s.prompt)
-	colorWrap(w, s.inputColor, s.label(current))
+	colorWrap(w, s.inputColor, text)
 }
 
 // move selects the option delta positions away, wrapping, and draws it.
@@ -401,7 +406,7 @@ func (f *selectField) fieldValue() string               { return f.s.value(f.cur
 func (f *selectField) fieldEmpty() bool                 { return f.fieldValue() == f.s.emptyValue }
 func (f *selectField) setLayout(marginLeft, _ int)      { f.s.marginLeft = marginLeft }
 
-func (f *selectField) openBox() *listBox { return newSelectBox(f.s, f.current) }
+func (f *selectField) openBox() *listBox { return newSelectBox(f.s, f.current, f.s.labelWidth()) }
 
 func (f *selectField) boxKey(*listBox, []byte) bool { return false }
 
@@ -410,22 +415,23 @@ func (f *selectField) choose(b *listBox, _ keyResult) bool {
 	return true
 }
 
-// newSelectBox returns the open list of s, with the option at index current.
-func newSelectBox(s *SelectInput, current int) *listBox {
+// newSelectBox returns the open list of s, with the option at index current. The
+// filter is shown in a space of width columns.
+func newSelectBox(s *SelectInput, current, width int) *listBox {
 	var labels []string
 	for _, o := range s.options {
 		labels = append(labels, o.Label)
 	}
 	start := s.marginLeft + textWidth(s.prompt)
 	b := &listBox{
-		drawFirst: func(w *bufio.Writer, filter, counter string, _ int) (column, width int) {
-			s.renderBox(w, filter, counter)
-			return start + 2 + textWidth(filter), start + 4 + s.labelWidth() + textWidth(counter)
+		drawFirst: func(w *bufio.Writer, filter, counter string, _ int) (column, drawn int) {
+			s.renderBox(w, filter, width, counter)
+			return start + 2 + textWidth(filter), start + 4 + width + textWidth(counter)
 		},
 		indent:     start,
 		inputColor: s.inputColor,
 		maxRows:    min(s.listRows, len(s.options)),
-		maxFilter:  s.labelWidth(), // a wider filter cannot match
+		maxFilter:  min(width, s.labelWidth()), // a filter wider than the labels cannot match
 	}
 	b.setOptions(labels, nil, current)
 	return b
