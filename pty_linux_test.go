@@ -27,6 +27,9 @@ func newTestTerm(t *testing.T) *testTerm {
 	t.Helper()
 	keyboard, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
+		if os.Getenv("CI") != "" { // skipping would hide that nothing was tested
+			t.Fatalf("no pseudo-terminal available: %v", err)
+		}
 		t.Skipf("no pseudo-terminal available: %v", err)
 	}
 	t.Cleanup(func() { keyboard.Close() })

@@ -1,5 +1,7 @@
 # ginput
 
+[![CI](https://github.com/jncss/ginput/actions/workflows/ci.yml/badge.svg)](https://github.com/jncss/ginput/actions/workflows/ci.yml)
+
 Go library for interactive terminal input — single-line text fields, numeric
 fields, and multi-field forms with navigation, validation, and a status line.
 
