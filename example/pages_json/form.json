@@ -24,7 +24,8 @@
       "fields": [
         { "key": "street",  "prompt": "Street       : ", "maxLen": 50 },
         { "key": "city",    "prompt": "City         : ", "maxLen": 40 },
-        { "key": "country", "prompt": "Country      : ", "maxLen": 30, "default": "Spain" },
+        { "key": "country", "prompt": "Country      : ", "type": "select", "default": "Spain",
+          "options": ["Andorra", "France", "Italy", "Portugal", "Spain", { "value": "", "label": "Other" }] },
         { "key": "zip",     "prompt": "ZIP code     : ", "maxLen": 10 }
       ]
     },
@@ -35,7 +36,8 @@
       "fields": [
         { "key": "username",  "prompt": "Username     : ", "maxLen": 30 },
         { "key": "password",  "prompt": "Password     : ", "maxLen": 30, "mask": "*" },
-        { "key": "password2", "prompt": "Confirm pwd  : ", "maxLen": 30, "mask": "*" }
+        { "key": "password2", "prompt": "Confirm pwd  : ", "maxLen": 30, "mask": "*" },
+        { "key": "news",      "prompt": "Newsletter   : ", "type": "bool" }
       ]
     }
   ]

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/jncss/ginput/actions/workflows/ci.yml/badge.svg)](https://github.com/jncss/ginput/actions/workflows/ci.yml)
 
-Go library for interactive terminal input — single-line text fields, numeric
+Go library for interactive terminal input — text, numeric, list and yes/no
 fields, and multi-field forms with navigation, validation, and a status line.
 
 Terminal is put into *raw* mode; all rendering and editing is managed internally.
@@ -15,20 +15,21 @@ Terminal is put into *raw* mode; all rendering and editing is managed internally
 2. [Quick start](#quick-start)
 3. [Single-field input (`Input`)](#single-field-input-input)
 4. [Numeric field (`NumericInput`)](#numeric-field-numericinput)
-5. [Validators](#validators)
-6. [Interactive forms (`Form`)](#interactive-forms-form)
-7. [Form layout](#form-layout)
-8. [Labels and separators](#labels-and-separators)
-9. [Status line](#status-line)
-10. [Stay-on-form mode and `OnSubmit`](#stay-on-form-mode-and-onsubmit)
-11. [Field callbacks](#field-callbacks)
-12. [JSON-defined forms](#json-defined-forms)
-13. [Persisting form values](#persisting-form-values)
-14. [Color system](#color-system)
-15. [Errors](#errors)
-16. [Multi-page forms (`MultiForm`)](#multi-page-forms-multiform)
-17. [Project structure](#project-structure)
-18. [License](#license)
+5. [Lists and yes/no (`SelectInput`, `BoolInput`)](#lists-and-yesno-selectinput-boolinput)
+6. [Validators](#validators)
+7. [Interactive forms (`Form`)](#interactive-forms-form)
+8. [Form layout](#form-layout)
+9. [Labels and separators](#labels-and-separators)
+10. [Status line](#status-line)
+11. [Stay-on-form mode and `OnSubmit`](#stay-on-form-mode-and-onsubmit)
+12. [Field callbacks](#field-callbacks)
+13. [JSON-defined forms](#json-defined-forms)
+14. [Persisting form values](#persisting-form-values)
+15. [Color system](#color-system)
+16. [Errors](#errors)
+17. [Multi-page forms (`MultiForm`)](#multi-page-forms-multiform)
+18. [Project structure](#project-structure)
+19. [License](#license)
 
 ---
 
@@ -213,6 +214,80 @@ results, _ := ginput.NewForm().
 
 ---
 
+## Lists and yes/no (`SelectInput`, `BoolInput`)
+
+`SelectInput` chooses one option of a list, and `BoolInput` answers a yes/no
+question. Both take one row and show the current option:
+
+```
+Size:       < Medium > 2/3
+Newsletter: < Yes >
+```
+
+```go
+size, err := ginput.NewSelect().
+    WithPrompt("Size: ").
+    WithOption("s", "Small").
+    WithOption("m", "Medium").
+    WithOption("l", "Large").
+    WithDefault("m").
+    Read() // "s", "m" or "l"
+
+color, err := ginput.NewSelect("red", "green", "blue").Read() // same value and label
+
+ok, err := ginput.NewBool().WithPrompt("Continue? ").Read() // true or false
+```
+
+```go
+// In a form. The value of a yes/no field is "true" or "false".
+form.
+    AddSelect("size", ginput.NewSelect("S", "M", "L").WithPrompt("Size: ")).
+    AddBool("news", ginput.NewBool().WithPrompt("Butlletí: ").WithLabels("Sí", "No"))
+```
+
+```json
+{ "key": "size", "type": "select", "prompt": "Size: ", "default": "m",
+  "options": [ { "value": "s", "label": "Small" }, { "value": "m", "label": "Medium" } ] },
+{ "key": "color", "type": "select", "prompt": "Color: ", "options": ["red", "green"] },
+{ "key": "news", "type": "bool", "prompt": "Butlletí: ", "yesLabel": "Sí", "noLabel": "No" }
+```
+
+### Configuration (chainable)
+
+| Method | Applies to | Description |
+|---|---|---|
+| `WithOption(value, label string)` | list | Adds an option that returns `value` and shows `label` |
+| `WithDefault(value string)` / `WithDefault(v bool)` | list / yes/no | Option selected at the start (default: the first one / No) |
+| `WithLabels(yes, no string)` | yes/no | Texts shown (default `Yes` and `No`) |
+| `WithPrompt`, `WithPromptColor`, `WithInputColor`, `WithInput`, `WithOutput` | both | As in the other fields |
+
+### Keys
+
+| Key | Action |
+|---|---|
+| **→** / **Space** | Next option (wraps) |
+| **←** | Previous option (wraps) |
+| a letter | Next option that starts with it (**Y** / **N** in yes/no) |
+| **Home** / **End** | First / last option |
+| **Tab / ↓**, **Shift-Tab / ↑** | Next / previous field; without a form, next / previous option |
+| **Enter** | Confirm |
+| **Ctrl-C** / **Ctrl-D** | `ErrInterrupt` / `ErrEOF` |
+
+An option is always selected. To make the user choose one, start with an empty
+option and reject it when the form is submitted:
+
+```go
+form.AddSelect("size", ginput.NewSelect().WithOption("", "Choose…").WithOption("s", "Small"))
+form.OnSubmit(func(v map[string]string) error {
+    if v["size"] == "" {
+        return ginput.Invalid("size", "Choose a size")
+    }
+    return nil
+})
+```
+
+---
+
 ## Validators
 
 Validators are `func(rune, []rune) bool` functions passed to `WithValidator`.
@@ -305,6 +380,8 @@ form := ginput.NewForm()
 |---|---|
 | `Add(key string, *Input) *Form` | Appends a text field |
 | `AddNumeric(key string, *NumericInput) *Form` | Appends a numeric field |
+| `AddSelect(key string, *SelectInput) *Form` | Appends a list to choose from |
+| `AddBool(key string, *BoolInput) *Form` | Appends a yes/no field |
 | `AddLabel(key string, *Label) *Form` | Appends a read-only label (see [Labels](#labels-and-separators)) |
 | `AddSeparator() *Form` | Appends a blank separator line |
 | `GetLabel(key string) *Label` | Retrieves a label by key for dynamic updates |
@@ -347,7 +424,7 @@ form := ginput.NewForm()
 ### `Read() (map[string]string, error)`
 
 Renders the form and reads all fields. Returns a `map[string]string` keyed
-by the names passed to `Add`/`AddNumeric`. Labels and separators are omitted.
+by the names given when the fields were added. Labels and separators are omitted.
 
 ### Form navigation keys
 
@@ -357,7 +434,7 @@ by the names passed to `Add`/`AddNumeric`. Labels and separators are omitted.
 | **Shift-Tab** / **↑** | Previous field (circular) |
 | **Enter** | Next field; submit on last field (or always advance if a custom submit key is set) |
 | **Ctrl-C** | `ErrInterrupt` |
-| **Ctrl-D** | `ErrEOF` (only when active field is empty) |
+| **Ctrl-D** | `ErrEOF` (not if the active field is a text field with text or a number other than zero) |
 
 All single-field editing keys (←/→, Home, End, Ctrl-A/E/K/U,
 Backspace, Delete) apply to the active field.
@@ -857,8 +934,8 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 
 | Key | Type | Applies to | Description |
 |---|---|---|---|
-| `key` | string | text, numeric | Field identifier (required) |
-| `type` | string | all | `"text"` (default), `"numeric"`, `"label"`, `"separator"` |
+| `key` | string | all fields | Field identifier (required except for labels) |
+| `type` | string | all | `"text"` (default), `"numeric"`, `"select"`, `"bool"`, `"label"`, `"separator"` |
 | `prompt` | string | all except separator | Text before the field |
 | `maxLen` | int | text | Maximum runes (required, ≥ 1) |
 | `maxIntegers` | int | numeric | Max integer digits (≥ 1) |
@@ -868,10 +945,12 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | `field` | bool | text | Show empty positions without brackets |
 | `placeholder` | string | text | Single character for empty positions (default: a continuous underline) |
 | `mask` | string | text | Single character mask (e.g. `"*"`) |
-| `default` | string | text, numeric | Pre-filled value |
+| `default` | string | text, numeric, select, bool | Initial value; for bool `"true"` or `"false"`. A value that is not in `options` is ignored |
+| `options` | []option | select | Choices (required): strings, or objects with `value` and `label` |
+| `yesLabel`, `noLabel` | string | bool | Texts for true and false (default `"Yes"`, `"No"`) |
 | `validators` | []string | text | Validator expressions (AND-combined) |
 | `promptColor` | string | all except separator | Color for prompt/label prefix |
-| `inputColor` | string | text, numeric | Color for the editable area |
+| `inputColor` | string | text, numeric, select, bool | Color for the editable area |
 | `text` | string | label | Message content |
 | `textColor` | string | label | Color for the message |
 | `offsetX` | int | all except separator | Extra left margin for this field |
@@ -1034,6 +1113,8 @@ The same field methods available on `Form` are mirrored on `Page`:
 |--------|-------------|
 | `Add(key string, inp *Input) *Page` | Text field |
 | `AddNumeric(key string, n *NumericInput) *Page` | Numeric field |
+| `AddSelect(key string, s *SelectInput) *Page` | List to choose from |
+| `AddBool(key string, b *BoolInput) *Page` | Yes/no field |
 | `AddLabel(key string, l *Label) *Page` | Read-only label |
 | `AddSeparator() *Page` | Blank separator line |
 | `GetLabel(key string) *Label` | Retrieve a label at runtime |
@@ -1141,7 +1222,7 @@ Errors: `ginput.ErrInterrupt` (Ctrl-C) and `ginput.ErrEOF` (Ctrl-D on empty).
 | PageUp | Previous page (wraps) |
 | Enter | Advance field; on last field of a non-last page moves to next page; on last field of last page submits |
 | Ctrl-C | Return `ErrInterrupt` |
-| Ctrl-D | Return `ErrEOF` (only when active field is empty) |
+| Ctrl-D | Return `ErrEOF` (not if the active field is a text field with text or a number other than zero) |
 
 ---
 
@@ -1347,6 +1428,7 @@ ginput/
 ├── ginput.go        ← Input + Color system
 ├── validators.go    ← predefined validators
 ├── numeric.go       ← NumericInput
+├── choice.go        ← SelectInput + BoolInput
 ├── form.go          ← Form + Label + status line
 ├── viewport.go      ← scrolling of forms taller than the terminal
 ├── width.go         ← display width of characters (CJK, emoji, combining marks)

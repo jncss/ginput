@@ -198,7 +198,8 @@ func (s *separatorField) fieldRenderClean(_ *bufio.Writer)             {}
 //   - Shift-Tab / ↑ arrow : move focus to the previous field
 //   - Enter (default) : advance to the next field; submit on the last field
 //   - Ctrl-C          : return ErrInterrupt
-//   - Ctrl-D          : return ErrEOF (only when the active field is empty)
+//   - Ctrl-D          : return ErrEOF (not on a text field with text or a
+//     numeric field other than zero)
 //
 // The submit key can be changed with WithSubmitKey. When a custom submit key
 // is set, Enter always advances to the next field (wrapping) from any position.
@@ -279,6 +280,26 @@ func (f *Form) AddNumeric(key string, n *NumericInput) *Form {
 	return f
 }
 
+// AddSelect appends a field to choose one option of a list. Its value is that of
+// the selected option.
+// Returns the same *Form so calls can be chained.
+func (f *Form) AddSelect(key string, s *SelectInput) *Form {
+	if f.labelColor != "" && s.promptColor == "" {
+		s.WithPromptColor(f.labelColor)
+	}
+	if f.inputColor != "" && s.inputColor == "" {
+		s.WithInputColor(f.inputColor)
+	}
+	f.entries = append(f.entries, &formEntry{key: key, field: &selectField{s: s}, interactive: true})
+	return f
+}
+
+// AddBool appends a yes/no field to the form. Its value is "true" or "false".
+// Returns the same *Form so calls can be chained.
+func (f *Form) AddBool(key string, b *BoolInput) *Form {
+	return f.AddSelect(key, b.sel)
+}
+
 // AddLabel appends a *Label to the form.
 // Labels are displayed but not editable; they are skipped during navigation
 // and do not appear in the results map.
@@ -338,7 +359,7 @@ func (f *Form) WithContentOffsetX(n int) *Form {
 
 // WithFieldOffset sets an extra left-column margin on a single named field,
 // added on top of the form-level and content-level offsets.
-// key must match the key passed to Add, AddNumeric, or AddLabel.
+// key must match the key passed when the field was added.
 // Returns the same *Form so calls can be chained.
 func (f *Form) WithFieldOffset(key string, x int) *Form {
 	for _, e := range f.entries {
@@ -508,7 +529,9 @@ func (f *Form) GetValue(key string) string {
 
 // SetValue sets the current runtime value of the named interactive field.
 // For text fields the string is clamped to the field's maxLen; for numeric
-// fields it is parsed the same way as WithDefault.
+// fields it is parsed the same way as WithDefault. For select fields it must be
+// the value of an option, and for yes/no fields "true" or "false"; other values
+// are ignored.
 // If key is not found or the field is not interactive, the call is a no-op.
 // When called before Read, the value replaces the configured default as the
 // initial value of the next Read only.
@@ -742,7 +765,7 @@ func (f *Form) WithStayOnForm(clearKeys ...string) *Form {
 }
 
 // Focus sets the field that receives the cursor after each stay-on-form
-// submit redraw. key must match the key passed to Add or AddNumeric.
+// submit redraw. key must match the key passed when the field was added.
 // If Focus is never called (or key is not found), the cursor goes to the
 // first interactive field.
 // Can be called at build time (chainable) or from inside an OnSubmit callback

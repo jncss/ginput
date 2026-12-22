@@ -69,6 +69,20 @@ func (p *Page) AddNumeric(key string, n *NumericInput) *Page {
 	return p
 }
 
+// AddSelect appends a field to choose one option of a list.
+// Returns the same *Page for chaining.
+func (p *Page) AddSelect(key string, s *SelectInput) *Page {
+	p.form.AddSelect(key, s)
+	return p
+}
+
+// AddBool appends a yes/no field to the page. Its value is "true" or "false".
+// Returns the same *Page for chaining.
+func (p *Page) AddBool(key string, b *BoolInput) *Page {
+	p.form.AddBool(key, b)
+	return p
+}
+
 // AddLabel appends a read-only label to the page.
 // Returns the same *Page for chaining.
 func (p *Page) AddLabel(key string, l *Label) *Page {

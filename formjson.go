@@ -17,6 +17,15 @@ import (
 //
 //	{ "key": "price", "prompt": "Price: ", "type": "numeric", "maxIntegers": 5, "decimals": 2, "brackets": true }
 //
+// JSON example (select; an option can be just a string):
+//
+//	{ "key": "size", "type": "select", "prompt": "Size: ", "default": "m",
+//	  "options": [ { "value": "s", "label": "Small" }, { "value": "m", "label": "Medium" } ] }
+//
+// JSON example (yes/no; the default is "true" or "false"):
+//
+//	{ "key": "news", "type": "bool", "prompt": "Newsletter: ", "default": "true", "yesLabel": "Yes", "noLabel": "No" }
+//
 // JSON example (label):
 //
 //	{ "type": "label", "key": "status", "prompt": "Status: ", "promptColor": "brightBlack", "text": "ready", "textColor": "green" }
@@ -26,7 +35,7 @@ import (
 //	{ "type": "separator" }
 type FieldDef struct {
 	Key         string   `json:"key"`
-	Type        string   `json:"type"` // "text" (default), "numeric", "label", or "separator"
+	Type        string   `json:"type"` // "text" (default), "numeric", "select", "bool", "label", or "separator"
 	Prompt      string   `json:"prompt"`
 	Text        string   `json:"text,omitempty"`      // label: message content
 	TextColor   string   `json:"textColor,omitempty"` // label: ANSI color for message
@@ -39,6 +48,9 @@ type FieldDef struct {
 	Placeholder string   `json:"placeholder"` // single rune as string; omit for default (continuous underline)
 	Mask        string   `json:"mask"`        // single rune as string; omit or "" for no mask
 	Default     string   `json:"default"`
+	Options     []Option `json:"options,omitempty"`    // select: the choices
+	YesLabel    string   `json:"yesLabel,omitempty"`   // bool: text for true (default "Yes")
+	NoLabel     string   `json:"noLabel,omitempty"`    // bool: text for false (default "No")
 	Validators  []string `json:"validators,omitempty"` // validator expressions applied to text fields
 	PromptColor string   `json:"promptColor,omitempty"`
 	InputColor  string   `json:"inputColor,omitempty"`
@@ -191,7 +203,7 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 		f.WithContentOffsetX(def.ContentOffsetX)
 	}
 	for i, fd := range def.Fields {
-		// key is required only for interactive (text/numeric) fields
+		// key is required only for interactive fields
 		if fd.Key == "" && fd.Type != "label" && fd.Type != "separator" {
 			return nil, fmt.Errorf("ginput: field %d: key is required", i)
 		}
@@ -276,6 +288,39 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 				f.WithFieldOffset(fd.Key, fd.OffsetX)
 			}
 
+		case "select", "bool":
+			var s *SelectInput
+			if fd.Type == "select" {
+				if len(fd.Options) == 0 {
+					return nil, fmt.Errorf("ginput: field %q: options are required for select type", fd.Key)
+				}
+				s = NewSelect()
+				s.options = append(s.options, fd.Options...)
+			} else {
+				b := NewBool()
+				if fd.YesLabel != "" {
+					b.sel.options[0].Label = fd.YesLabel
+				}
+				if fd.NoLabel != "" {
+					b.sel.options[1].Label = fd.NoLabel
+				}
+				s = b.sel
+			}
+			s.WithPrompt(fd.Prompt)
+			if fd.Default != "" {
+				s.WithDefault(fd.Default)
+			}
+			if fd.PromptColor != "" {
+				s.WithPromptColor(parseJSONColor(fd.PromptColor))
+			}
+			if fd.InputColor != "" {
+				s.WithInputColor(parseJSONColor(fd.InputColor))
+			}
+			f.AddSelect(fd.Key, s)
+			if fd.OffsetX != 0 {
+				f.WithFieldOffset(fd.Key, fd.OffsetX)
+			}
+
 		case "label":
 			lbl := NewLabel(fd.Prompt, fd.Text)
 			if fd.PromptColor != "" {
@@ -293,7 +338,7 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 			f.AddSeparator()
 
 		default:
-			return nil, fmt.Errorf("ginput: field %q: unknown type %q (want \"text\" or \"numeric\")", fd.Key, fd.Type)
+			return nil, fmt.Errorf("ginput: field %q: unknown type %q (want \"text\", \"numeric\", \"select\", \"bool\", \"label\", or \"separator\")", fd.Key, fd.Type)
 		}
 	}
 	return f, nil
