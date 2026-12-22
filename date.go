@@ -113,8 +113,8 @@ func (d *DateInput) WithMax(t time.Time) *DateInput {
 	return d
 }
 
-// WithMessage sets the text shown when the date is not accepted, for example to
-// translate it.
+// WithMessage sets the text shown when the date is not accepted, whatever the
+// reason. To translate the messages of all fields of a form, see WithMessages.
 // Returns the same *DateInput so calls can be chained.
 func (d *DateInput) WithMessage(text string) *DateInput {
 	d.message = text
@@ -190,7 +190,7 @@ func (d *DateInput) Read() (time.Time, error) {
 		}
 		switch f.fieldKey(msg.data, w) {
 		case keyConfirm:
-			if message = f.fieldCheck(); message != "" {
+			if message = f.fieldCheck(englishMessages); message != "" {
 				d.render(w, f.value, message)
 				break
 			}
@@ -493,17 +493,17 @@ func (f *dateField) fieldSetValue(val string) {
 }
 
 // fieldCheck returns why the date is not acceptable, or "" if it is.
-func (f *dateField) fieldCheck() string {
+func (f *dateField) fieldCheck(m Messages) string {
 	f.value.leave(&f.d.format) // the submit key can be pressed in the middle
 	iso, message := f.fieldValue(), ""
 	switch {
 	case f.fieldEmpty():
 	case iso == "":
-		message = fmt.Sprintf("Invalid date (%s)", string(f.d.format.text))
+		message = fillIn(m.Date, "format", string(f.d.format.text))
 	case f.d.min != "" && iso < f.d.min:
-		message = fmt.Sprintf("The date must be %s or later", f.d.format.show(f.d.min))
+		message = fillIn(m.DateMin, "date", f.d.format.show(f.d.min))
 	case f.d.max != "" && iso > f.d.max:
-		message = fmt.Sprintf("The date must be %s or earlier", f.d.format.show(f.d.max))
+		message = fillIn(m.DateMax, "date", f.d.format.show(f.d.max))
 	}
 	if message != "" && f.d.message != "" {
 		message = f.d.message

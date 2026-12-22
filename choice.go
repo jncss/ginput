@@ -76,6 +76,7 @@ type SelectInput struct {
 	marginLeft  int                 // left column offset applied by the parent Form
 	normalize   func(string) string // applied to values before looking them up
 	emptyValue  string              // value that Required rejects
+	yesNo       *BoolInput          // the yes/no field that this is part of, if any
 }
 
 // NewSelect creates a SelectInput whose options have the same value and label.
@@ -431,7 +432,8 @@ func (f *selectField) drawnWidth() int {
 // the arrows and Space change the answer, and so do the first letters of the
 // labels (Y and N by default). In a Form its value is "true" or "false".
 type BoolInput struct {
-	sel *SelectInput
+	sel      *SelectInput
+	ownLabel [2]bool // the labels of yes and no were set for this field
 }
 
 // NewBool creates a BoolInput that shows Yes and No, with No selected.
@@ -444,13 +446,17 @@ func NewBool() *BoolInput {
 		}
 		return value
 	}
-	return &BoolInput{sel: sel}
+	b := &BoolInput{sel: sel}
+	sel.yesNo = b
+	return b
 }
 
-// WithLabels sets the texts shown for true and false.
+// WithLabels sets the texts shown for true and false. In a form, WithMessages
+// changes those of all fields without their own.
 // Returns the same *BoolInput so calls can be chained.
 func (b *BoolInput) WithLabels(yes, no string) *BoolInput {
 	b.sel.options[0].Label, b.sel.options[1].Label = yes, no
+	b.ownLabel = [2]bool{true, true}
 	return b
 }
 

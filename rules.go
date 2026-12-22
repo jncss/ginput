@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,10 +24,12 @@ import (
 type Rule struct {
 	required bool
 	check    func(value string) error
-	message  string // replaces the message of the rule if not empty
+	text     func(Messages) string // the message to show; nil = that of the error of check
+	message  string                // replaces the message of the rule if not empty
 }
 
-// Message returns a copy of the rule that shows text when it is not met.
+// Message returns a copy of the rule that shows text when it is not met. To
+// translate the messages of all rules of a form, see Form.WithMessages.
 //
 //	form.WithRules("name", ginput.Required().Message("Cal indicar un nom"))
 func (r Rule) Message(text string) Rule {
@@ -37,16 +40,15 @@ func (r Rule) Message(text string) Rule {
 // Required rejects an empty field: a text field without text (or only spaces),
 // a numeric field with zero, a date field without a date, a list with an option whose value is empty, or a
 // yes/no field answered no.
-func Required() Rule { return Rule{required: true} }
+func Required() Rule {
+	return Rule{required: true, text: func(m Messages) string { return m.Required }}
+}
 
 // MinLen requires at least n characters.
 func MinLen(n int) Rule {
-	return optional(func(value string) error {
-		if utf8.RuneCountInString(value) < n {
-			return fmt.Errorf("At least %d characters are required", n)
-		}
-		return nil
-	})
+	return optional(func(value string) bool {
+		return utf8.RuneCountInString(value) >= n
+	}, func(m Messages) string { return fillIn(m.MinLen, "min", strconv.Itoa(n)) })
 }
 
 // Pattern requires the whole value to match a regular expression. It panics if
@@ -70,12 +72,7 @@ func patternRule(expr string) (Rule, error) {
 	if err != nil {
 		return Rule{}, err
 	}
-	return optional(func(value string) error {
-		if !re.MatchString(value) {
-			return errors.New("Invalid format")
-		}
-		return nil
-	}), nil
+	return optional(re.MatchString, func(m Messages) string { return m.Pattern }), nil
 }
 
 var emailRegexp = regexp.MustCompile(`^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$`)
@@ -83,12 +80,7 @@ var emailRegexp = regexp.MustCompile(`^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$`)
 // Email requires something with the form of an e-mail address. It does not
 // check that the address exists.
 func Email() Rule {
-	return optional(func(value string) error {
-		if !emailRegexp.MatchString(value) {
-			return errors.New("Invalid e-mail address")
-		}
-		return nil
-	})
+	return optional(emailRegexp.MatchString, func(m Messages) string { return m.Email })
 }
 
 // Date requires a date that exists, written like format, where DD, MM and YYYY
@@ -96,45 +88,46 @@ func Email() Rule {
 // a DateInput already checks its date.
 func Date(format string) Rule {
 	layout := strings.NewReplacer("YYYY", "2006", "MM", "01", "DD", "02").Replace(format)
-	return optional(func(value string) error {
-		if _, err := time.Parse(layout, value); err != nil {
-			return fmt.Errorf("Invalid date (%s)", format)
-		}
-		return nil
-	})
+	return optional(func(value string) bool {
+		_, err := time.Parse(layout, value)
+		return err == nil
+	}, func(m Messages) string { return fillIn(m.Date, "format", format) })
 }
 
 // Check uses fn as a rule. The text of the error is shown to the user. fn is
 // also called with an empty value.
 func Check(fn func(value string) error) Rule { return Rule{check: fn} }
 
-func optional(check func(string) error) Rule {
-	return Rule{check: func(value string) error {
-		if value == "" {
+var errRule = errors.New("rule not met")
+
+// optional returns a rule that accepts an empty value, or one accepted by check.
+func optional(check func(string) bool, text func(Messages) string) Rule {
+	return Rule{text: text, check: func(value string) error {
+		if value == "" || check(value) {
 			return nil
 		}
-		return check(value)
+		return errRule
 	}}
 }
 
 // test returns the message to show if the field does not meet the rule.
-func (r Rule) test(field formField) (message string, ok bool) {
+func (r Rule) test(field formField, m Messages) (message string, ok bool) {
+	var err error
 	switch {
 	case r.required && field.fieldEmpty():
-		message = "This field is required"
+		err = errRule
 	case r.check != nil:
-		err := r.check(field.fieldValue())
-		if err == nil {
-			return "", true
-		}
-		message = err.Error()
-	default:
+		err = r.check(field.fieldValue())
+	}
+	switch {
+	case err == nil:
 		return "", true
+	case r.message != "":
+		return r.message, false
+	case r.text != nil:
+		return r.text(m), false
 	}
-	if r.message != "" {
-		message = r.message
-	}
-	return message, false
+	return err.Error(), false
 }
 
 // WithRules adds conditions that the named field must meet to submit the form.
@@ -158,15 +151,18 @@ func (p *Page) WithRules(key string, rules ...Rule) *Page {
 
 // checkRules returns an error for the first field that has an invalid date or
 // does not meet its rules, or nil.
-func (f *Form) checkRules() *ValidationError {
+func (f *Form) checkRules() *ValidationError { return f.checkRulesWith(f.messages) }
+
+func (f *Form) checkRulesWith(m Messages) *ValidationError {
+	m = m.complete()
 	for _, e := range f.entries {
 		if c, ok := e.field.(fieldChecker); ok {
-			if message := c.fieldCheck(); message != "" {
+			if message := c.fieldCheck(m); message != "" {
 				return &ValidationError{Field: e.key, Message: message}
 			}
 		}
 		for _, r := range e.rules {
-			if message, ok := r.test(e.field); !ok {
+			if message, ok := r.test(e.field, m); !ok {
 				return &ValidationError{Field: e.key, Message: message}
 			}
 		}
@@ -177,7 +173,7 @@ func (f *Form) checkRules() *ValidationError {
 // checkRules is like Form.checkRules for all pages, in order.
 func (mf *MultiForm) checkRules() *ValidationError {
 	for _, p := range mf.pages {
-		if invalid := p.form.checkRules(); invalid != nil {
+		if invalid := p.form.checkRulesWith(mf.messages); invalid != nil {
 			invalid.Page = p.key
 			return invalid
 		}

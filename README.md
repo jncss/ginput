@@ -376,7 +376,7 @@ complete and exists, `GetValue` and the callbacks see an empty value.
 |---|---|
 | `WithDefault(t time.Time)` | Initial date (default: empty) |
 | `WithMin(t time.Time)`, `WithMax(t time.Time)` | First and last date accepted |
-| `WithMessage(text string)` | Text shown when the date is not accepted, for example to translate it |
+| `WithMessage(text string)` | Text shown when the date is not accepted, whatever the reason. To translate a whole form, see [Translating the messages](#translating-the-messages) |
 | `WithPlaceholder(r rune)` | Character for the missing digits (default: the letters of the format) |
 | `WithBrackets()` | Surround with `[` `]` |
 | `WithPrompt`, `WithPromptColor`, `WithInputColor`, `WithInput`, `WithOutput` | As in the other fields |
@@ -500,6 +500,7 @@ form := ginput.NewForm()
 
 | Method | Description |
 |---|---|
+| `WithMessages(m Messages)` | Translates the texts that the form shows by itself (see [Translating the messages](#translating-the-messages)) |
 | `WithRules(key string, rules ...Rule)` | Conditions to submit the form (see [Field rules](#field-rules)) |
 | `OnSubmit(fn func(map[string]string) error)` | Callback on submit; return `Invalid(field, msg)` to keep the form open, any other error → `Read` returns it |
 | `WithSubmitKey(key byte)` | Submit trigger key (default `'\r'` = Enter) |
@@ -600,7 +601,8 @@ form.
 | `Date(format string)` | Be a date that exists, with `DD`, `MM` and `YYYY` in any order. For text fields; a [`DateInput`](#dates-dateinput) does not need it |
 | `Check(fn func(string) error)` | Be accepted by `fn`, whose error is shown |
 
-- `.Message(text)` changes the message of any rule, for example to translate it.
+- `.Message(text)` changes the message of a rule. To translate those of the whole
+  form, see [Translating the messages](#translating-the-messages).
 - An empty field only fails `Required` and `Check`, so optional fields can have a
   format.
 - Rules of a field are checked in order, and fields from first to last. Only the
@@ -621,6 +623,56 @@ In JSON:
 { "key": "start", "maxLen": 10, "format": "date:DD/MM/YYYY" },
 { "key": "zip",   "maxLen": 5,  "pattern": "\\d{5}" },
 { "key": "terms", "type": "bool", "required": true, "message": "You must accept the terms" }
+```
+
+### Translating the messages
+
+`WithMessages` changes the texts that a `Form` or a `MultiForm` shows by itself.
+Define them once and use them in all your forms:
+
+```go
+var catala = ginput.Messages{
+    Required: "Aquest camp és obligatori",
+    MinLen:   "Calen almenys {min} caràcters",
+    Pattern:  "Format incorrecte",
+    Email:    "Adreça electrònica incorrecta",
+    Date:     "Data incorrecta ({format})",
+    DateMin:  "La data ha de ser {date} o posterior",
+    DateMax:  "La data ha de ser {date} o anterior",
+    Yes:      "Sí",
+    No:       "No",
+}
+
+form.WithMessages(catala)
+```
+
+| Field | JSON key | English text |
+|---|---|---|
+| `Required` | `required` | This field is required |
+| `MinLen` | `minLen` | At least {min} characters are required |
+| `Pattern` | `pattern` | Invalid format |
+| `Email` | `email` | Invalid e-mail address |
+| `Date` | `date` | Invalid date ({format}) |
+| `DateMin` | `dateMin` | The date must be {date} or later |
+| `DateMax` | `dateMax` | The date must be {date} or earlier |
+| `Yes` | `yes` | Yes |
+| `No` | `no` | No |
+
+- The names in braces are replaced by their values.
+- Texts that are left empty are shown in English.
+- The text of a rule (`.Message`) or a field (`WithMessage`, `WithLabels`, or
+  `message`, `yesLabel` and `noLabel` in JSON) is used instead of these.
+- A `MultiForm` uses its own messages for all its pages.
+- Fields read on their own, without a form, are not affected.
+
+In JSON, `messages` goes next to `fields`, or `pages` in a multi-page form. For a
+form loaded from JSON you can also call `WithMessages` before `Read`.
+
+```json
+{
+  "messages": { "required": "Aquest camp és obligatori", "yes": "Sí" },
+  "fields": [ { "key": "name", "prompt": "Nom: ", "maxLen": 40, "required": true } ]
+}
 ```
 
 ---
@@ -1080,6 +1132,7 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | `headerColor` | string | Color for the header |
 | `footer` | string | Static text below the fields |
 | `footerColor` | string | Color for the footer |
+| `messages` | object | Translation of the texts that the form shows by itself (see [Translating the messages](#translating-the-messages)) |
 | `statusColor` | string | Color for the status line; enables the status area |
 | `labelColor` | string | Default prompt color for all fields |
 | `inputColor` | string | Default editable-area color for all fields |
@@ -1339,6 +1392,7 @@ Reads from `os.Stdin`, writes to `os.Stdout`.
 | `WithFooterColor(c Color) *MultiForm` | Color for the global footer |
 | `WithOffsetX(n int) *MultiForm` | Left-column margin for the whole form |
 | `WithOffsetY(n int) *MultiForm` | Blank lines printed above the form |
+| `WithMessages(m Messages) *MultiForm` | Translates the texts that the form shows by itself (see [Translating the messages](#translating-the-messages)) |
 | `WithStatusColor(c Color) *MultiForm` | Enable status area with the given color |
 | `WithSubmitKey(key byte) *MultiForm` | Override the submit byte (default `\r`) |
 | `WithSubmitFn(n int) *MultiForm` | Use function key F*n* as the submit trigger |
@@ -1465,6 +1519,7 @@ After creation you can chain any of the builder methods before calling `Read()`.
 | `headerColor` | string | Color name for the global header |
 | `footer` | string | Global footer shown below every page (supports `\n`) |
 | `footerColor` | string | Color name for the global footer |
+| `messages` | object | Translation of the texts that the form shows by itself (see [Translating the messages](#translating-the-messages)) |
 | `statusColor` | string | Color for the status line; enabling this also reserves the status area |
 | `offsetX` | int | Left-column margin for the entire form |
 | `offsetY` | int | Blank lines printed above the form |
@@ -1599,6 +1654,7 @@ ginput/
 ├── validators.go    ← predefined validators
 ├── numeric.go       ← NumericInput
 ├── rules.go         ← field rules: Required, MinLen, Pattern, Email, Date, Check
+├── messages.go      ← Messages: texts shown by the package, to translate them
 ├── choice.go        ← SelectInput + BoolInput
 ├── list.go          ← drop-down list of SelectInput
 ├── date.go          ← DateInput
@@ -1611,8 +1667,7 @@ ginput/
 ├── fnkeys.go        ← F1–F12 key sequences
 ├── keyreader.go     ← splits terminal input into single keys
 ├── multiform.go     ← MultiForm + Page
-├── doc/
-│   └── README.md    ← this file
+├── README.md        ← this file
 └── example/
     ├── main.go      ← single-field + form examples
     ├── json/

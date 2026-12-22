@@ -249,6 +249,7 @@ type Form struct {
 
 	// key event handlers
 	fnHandlers   map[int]func(map[string]string) error  // OnFn: per-Fn-key callbacks (1–12)
+	messages     Messages                               // texts shown by the form itself
 	ctrlHandlers map[byte]func(map[string]string) error // OnCtrl: per-Ctrl-letter callbacks
 }
 
@@ -672,7 +673,7 @@ func (f *Form) mayShowStatus() bool {
 // fieldChecker is implemented by the fields that can hold a value that must not
 // be submitted, whatever their rules.
 type fieldChecker interface {
-	fieldCheck() (message string) // empty = accepted
+	fieldCheck(m Messages) (message string) // empty = accepted
 }
 
 // hasFieldCallbacks reports whether any field has callbacks or rules, or checks
@@ -832,6 +833,7 @@ func (f *Form) Read() (map[string]string, error) {
 
 	w := bufio.NewWriter(f.out)
 
+	f.translateFields(f.messages)
 	f.beginRead()
 	defer f.endRead()
 

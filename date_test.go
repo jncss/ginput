@@ -156,7 +156,7 @@ func TestDateCheck(t *testing.T) {
 		for _, k := range c.keys {
 			f.fieldKey([]byte(string(k)), w)
 		}
-		if got := f.fieldCheck(); got != c.want {
+		if got := f.fieldCheck(englishMessages); got != c.want {
 			t.Errorf("%q: got %q, want %q", c.keys, got, c.want)
 		}
 	}

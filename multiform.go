@@ -209,6 +209,7 @@ type MultiForm struct {
 
 	// global key event handlers
 	fnHandlers   map[int]func(map[string]map[string]string) error
+	messages     Messages // texts shown by the form itself
 	ctrlHandlers map[byte]func(map[string]map[string]string) error
 
 	// computed by layout for fixed-layout rendering
@@ -759,6 +760,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		if len(p.form.entries) == 0 {
 			p.form.AddSeparator()
 		}
+		p.form.translateFields(mf.messages)
 		p.form.beginRead()
 		defer p.form.endRead()
 	}

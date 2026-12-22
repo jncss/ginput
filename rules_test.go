@@ -69,7 +69,7 @@ func TestRules(t *testing.T) {
 		{"check, own message", noAdmin.Message("No"), text("admin"), "No"},
 		{"zero rule", Rule{}, text(""), ""},
 	} {
-		got, ok := c.rule.test(c.field)
+		got, ok := c.rule.test(c.field, englishMessages)
 		if got != c.want || ok != (c.want == "") {
 			t.Errorf("%s, %q: got %q, %v; want %q", c.name, c.field.fieldValue(), got, ok, c.want)
 		}

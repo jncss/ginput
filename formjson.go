@@ -96,6 +96,7 @@ type FormDef struct {
 	OffsetX        int        `json:"offsetX,omitempty"`        // left-column margin applied to the entire form
 	OffsetY        int        `json:"offsetY,omitempty"`        // blank lines printed above the form
 	ContentOffsetX int        `json:"contentOffsetX,omitempty"` // extra left margin applied only to fields (not header/footer)
+	Messages       *Messages  `json:"messages,omitempty"`       // texts shown by the form itself, to translate them
 	Fields         []FieldDef `json:"fields"`
 }
 
@@ -214,6 +215,9 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 	if def.ContentOffsetX != 0 {
 		f.WithContentOffsetX(def.ContentOffsetX)
 	}
+	if def.Messages != nil {
+		f.WithMessages(*def.Messages)
+	}
 	for i, fd := range def.Fields {
 		// key is required only for interactive fields
 		if fd.Key == "" && fd.Type != "label" && fd.Type != "separator" {
@@ -314,10 +318,10 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 			} else {
 				b := NewBool()
 				if fd.YesLabel != "" {
-					b.sel.options[0].Label = fd.YesLabel
+					b.sel.options[0].Label, b.ownLabel[0] = fd.YesLabel, true
 				}
 				if fd.NoLabel != "" {
-					b.sel.options[1].Label = fd.NoLabel
+					b.sel.options[1].Label, b.ownLabel[1] = fd.NoLabel, true
 				}
 				s = b.sel
 			}
@@ -547,6 +551,7 @@ type MultiFormDef struct {
 	OffsetY     int       `json:"offsetY,omitempty"`
 	SubmitKey   int       `json:"submitKey,omitempty"`
 	SubmitFn    int       `json:"submitFn,omitempty"`
+	Messages    *Messages `json:"messages,omitempty"` // texts shown by the form itself, to translate them
 	Pages       []PageDef `json:"pages"`
 }
 
@@ -631,6 +636,9 @@ func NewMultiFormFromDef(def MultiFormDef) (*MultiForm, error) {
 		mf.WithSubmitKey(byte(def.SubmitKey))
 	} else if def.SubmitFn >= 1 && def.SubmitFn <= 12 {
 		mf.WithSubmitFn(def.SubmitFn)
+	}
+	if def.Messages != nil {
+		mf.WithMessages(*def.Messages)
 	}
 	for i, pd := range def.Pages {
 		if pd.Key == "" {
