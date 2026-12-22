@@ -548,9 +548,8 @@ form.SetStatus("Error: not found", 0)     // stays until next SetStatus / ClearS
 form.ClearStatus()                        // clears immediately
 ```
 
-`SetStatus` is safe to call from inside an `OnSubmit` callback. The message
-is rendered on the next form redraw (which happens immediately in
-`WithStayOnForm` mode).
+`SetStatus` can be called from any callback. The message is shown as soon as
+the callback returns.
 
 ### Auto-clear behaviour
 
@@ -676,6 +675,17 @@ form.WithStayOnForm("table").Focus("table")
 Five event hooks let you react to field-level and keyboard events without
 leaving the form active. All callbacks are registered at build time and
 are triggered automatically by the `Read` loop.
+
+Whatever a callback changes with `SetValue`, `Label.Set` or `SetStatus` is shown
+as soon as it returns, also in other fields. `SetValue` does not trigger
+`OnChange`, so fields can update each other without loops:
+
+```go
+form.OnChange("qty", func(_, qty string) {
+    n, _ := strconv.Atoi(qty)
+    form.SetValue("total", strconv.Itoa(n*price))
+})
+```
 
 ### Focus callbacks — `OnEnter` / `OnExit`
 

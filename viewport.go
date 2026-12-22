@@ -141,6 +141,7 @@ func (f *Form) scrollTo(i int) bool {
 // drawFields draws all rows of the view, starting on the cursor row, and
 // leaves the cursor on the row below it.
 func (f *Form) drawFields(w *bufio.Writer) {
+	f.markDrawn()
 	v := f.view
 	if v.marks {
 		f.drawHidden(w, "↑", v.top)
@@ -152,6 +153,37 @@ func (f *Form) drawFields(w *bufio.Writer) {
 	}
 	if v.marks {
 		f.drawHidden(w, "↓", len(f.entries)-v.top-v.height)
+	}
+}
+
+// refreshFields draws the visible entries again if SetValue or Label.Set changed
+// any. The cursor must be on the active field and stays there.
+func (f *Form) refreshFields(w *bufio.Writer, active int) {
+	if !f.changed() {
+		return
+	}
+	moveRows(w, -f.view.row(active))
+	f.drawFields(w)
+	moveRows(w, f.view.row(active)-f.view.rows())
+	f.entries[active].field.fieldRender(w)
+}
+
+// changed reports whether a value or label changed after the last drawing.
+func (f *Form) changed() bool {
+	for _, e := range f.entries {
+		if l, ok := e.field.(*Label); ok && l.changed {
+			return true
+		}
+	}
+	return f.dirty
+}
+
+func (f *Form) markDrawn() {
+	f.dirty = false
+	for _, e := range f.entries {
+		if l, ok := e.field.(*Label); ok {
+			l.changed = false
+		}
 	}
 }
 

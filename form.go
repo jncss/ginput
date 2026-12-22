@@ -69,8 +69,12 @@ func (f *textField) fieldSetValue(val string) {
 		copy(tmp, runes)
 		runes = tmp
 	}
+	// Keep the cursor if the length is the same, so that a callback can change
+	// the text (e.g. to upper case) while the user edits the middle of it.
+	if len(runes) != len(f.buf) {
+		f.cursor = len(runes)
+	}
 	f.buf = runes
-	f.cursor = len(runes)
 }
 
 func (f *textField) fieldKey(b []byte, w *bufio.Writer) keyResult {
@@ -120,15 +124,15 @@ func staticKey(b []byte) keyResult {
 
 // Label is a read-only display item that can be placed in a Form.
 // It shows an optional prompt prefix and a message text, neither editable.
-// Its text can be updated programmatically (e.g., from an OnSubmit callback);
-// the new value is shown the next time the form redraws.
+// Its text can be updated programmatically from any form callback.
 type Label struct {
 	label      string
 	text       string
 	labelColor Color
 	textColor  Color
-	marginLeft int // set by the parent Form via setLayout
-	cols       int // terminal width; 0 = unknown
+	marginLeft int  // set by the parent Form via setLayout
+	cols       int  // terminal width; 0 = unknown
+	changed    bool // Set was called after the last drawing
 }
 
 // NewLabel creates a Label with the given prefix (label) and message (text).
@@ -138,9 +142,9 @@ func NewLabel(label, text string) *Label {
 }
 
 // Set updates the message part of the label.
-// It is safe to call from inside an OnSubmit callback; the new text appears
-// when the form is redrawn by WithStayOnForm.
-func (l *Label) Set(text string) { l.text = text }
+// When called from any form callback, the new text is shown right after the
+// callback returns.
+func (l *Label) Set(text string) { l.text, l.changed = text, true }
 
 // WithLabelColor sets the ANSI color for the prompt/label prefix.
 // Returns the same *Label for chaining.
@@ -208,6 +212,7 @@ func (s *separatorField) fieldRenderClean(_ *bufio.Writer)             {}
 type Form struct {
 	entries        []*formEntry
 	reading        bool      // Read is running
+	dirty          bool      // SetValue was called after the last drawing
 	view           fieldView // visible entries, computed when Read starts
 	cols           int       // terminal width; 0 = unknown
 	marksOffsetX   int       // left margin of the hidden-entries rows
@@ -234,6 +239,7 @@ type Form struct {
 	hasStatus     bool      // true once the status area has been configured
 	statusClearAt time.Time // zero = no auto-clear; non-zero = deadline for clearing
 	statusInvalid bool      // statusMsg comes from a ValidationError
+	statusDrawn   bool      // the status rows exist on screen
 
 	// key event handlers
 	fnHandlers   map[int]func(map[string]string) error  // OnFn: per-Fn-key callbacks (1–12)
@@ -506,14 +512,15 @@ func (f *Form) GetValue(key string) string {
 // If key is not found or the field is not interactive, the call is a no-op.
 // When called before Read, the value replaces the configured default as the
 // initial value of the next Read only.
-// When called from a field callback (OnEnter, OnExit, OnChange) the field is
-// redrawn automatically after the callback returns. When called from OnSubmit
-// or OnFn/OnCtrl the new value is visible from the next keypress.
+// When called from any form callback, the new value is shown right after the
+// callback returns. It does not trigger OnChange. The cursor of a text field
+// moves to the end, unless the new value has the same length.
 func (f *Form) SetValue(key string, val string) {
 	for _, e := range f.entries {
 		if e.key == key && e.interactive {
 			e.field.fieldSetValue(val)
 			e.preset = !f.reading
+			f.dirty = true
 			return
 		}
 	}
@@ -674,6 +681,12 @@ func (f *Form) updateStatusLine(w *bufio.Writer, active int) {
 	// Distance from the active-field row to the status content row: the rest of
 	// the fields, the footer, and a blank separator.
 	dist := f.view.rows() + f.footerExtraLines() + 1 - f.view.row(active)
+	if !f.statusDrawn {
+		// First message in a form drawn without a status area: add its rows,
+		// scrolling the terminal if the form is at the bottom.
+		fmt.Fprintf(w, "\033[%dB\r\n\r\n\033[%dA", dist-1, dist+1)
+		f.statusDrawn = true
+	}
 	fmt.Fprintf(w, "\033[%dB", dist) // move down to status row
 	f.printStatusContent(w)
 	fmt.Fprintf(w, "\033[%dA", dist)       // move back up to active-field row
@@ -788,10 +801,8 @@ func (f *Form) Read() (map[string]string, error) {
 	// Fire onEnter for the initially focused field.
 	if e0 := f.entries[active]; e0.onEnter != nil {
 		e0.onEnter(e0.key, f.collect())
-		if f.hasStatus {
-			f.updateStatusLine(w, active)
-			w.Flush()
-		}
+		f.afterCallback(w, active)
+		w.Flush()
 	}
 	// submit handles a submit request. If done is false the form stays open.
 	submit := func() (done bool, results map[string]string, err error) {
@@ -865,9 +876,7 @@ func (f *Form) Read() (map[string]string, error) {
 					w.Flush()
 					return nil, err
 				}
-				if f.hasStatus {
-					f.updateStatusLine(w, active)
-				}
+				f.afterCallback(w, active)
 				w.Flush()
 				continue
 			}
@@ -880,9 +889,7 @@ func (f *Form) Read() (map[string]string, error) {
 						w.Flush()
 						return nil, err
 					}
-					if f.hasStatus {
-						f.updateStatusLine(w, active)
-					}
+					f.afterCallback(w, active)
 					w.Flush()
 					continue
 				}
@@ -905,9 +912,7 @@ func (f *Form) Read() (map[string]string, error) {
 		if e.onChange != nil {
 			if nv := e.field.fieldValue(); nv != prevVal {
 				e.onChange(e.key, nv)
-				if f.hasStatus {
-					f.updateStatusLine(w, active)
-				}
+				f.afterCallback(w, active)
 			}
 		}
 
@@ -926,7 +931,6 @@ func (f *Form) Read() (map[string]string, error) {
 			f.moveTo(w, active, next)
 			active = next
 			f.fireOnEnter(w, active)
-			f.entries[active].field.fieldRender(w) // reflect any SetValue from OnEnter
 
 		case keyInterrupt:
 			f.finalRender(w, active)
@@ -945,7 +949,6 @@ func (f *Form) Read() (map[string]string, error) {
 			f.moveTo(w, active, next)
 			active = next
 			f.fireOnEnter(w, active)
-			f.entries[active].field.fieldRender(w) // reflect any SetValue from OnEnter
 
 		case keyPrev, keyUp:
 			prev := f.prevActive(active)
@@ -953,7 +956,6 @@ func (f *Form) Read() (map[string]string, error) {
 			f.moveTo(w, active, prev)
 			active = prev
 			f.fireOnEnter(w, active)
-			f.entries[active].field.fieldRender(w) // reflect any SetValue from OnEnter
 		}
 
 		w.Flush()
@@ -1208,6 +1210,7 @@ func (f *Form) drawBody(w *bufio.Writer, target int) {
 		f.printIndented(w, f.footerColor, f.footer)
 		fmt.Fprint(w, "\r\n")
 	}
+	f.statusDrawn = f.hasStatus
 	if f.hasStatus {
 		fmt.Fprint(w, "\r\n")
 		f.printStatusContent(w)
@@ -1218,8 +1221,15 @@ func (f *Form) drawBody(w *bufio.Writer, target int) {
 	f.entries[target].field.fieldRender(w)
 }
 
+// afterCallback shows the changes made by a user callback: field values, labels,
+// and the status line. The cursor must be on the active field and stays there.
+func (f *Form) afterCallback(w *bufio.Writer, active int) {
+	f.refreshFields(w, active)
+	f.updateStatusLine(w, active)
+}
+
 // fireOnExit fires the onExit callback for the field at idx (if any) and
-// refreshes the status line. Must be called while the terminal cursor is
+// shows what it changed. Must be called while the terminal cursor is
 // positioned on row idx.
 func (f *Form) fireOnExit(w *bufio.Writer, idx int) {
 	e := f.entries[idx]
@@ -1227,13 +1237,11 @@ func (f *Form) fireOnExit(w *bufio.Writer, idx int) {
 		return
 	}
 	e.onExit(e.key, f.collect())
-	if f.hasStatus {
-		f.updateStatusLine(w, idx)
-	}
+	f.afterCallback(w, idx)
 }
 
 // fireOnEnter fires the onEnter callback for the field at idx (if any) and
-// refreshes the status line. Must be called while the terminal cursor is
+// shows what it changed. Must be called while the terminal cursor is
 // positioned on row idx.
 func (f *Form) fireOnEnter(w *bufio.Writer, idx int) {
 	e := f.entries[idx]
@@ -1241,9 +1249,7 @@ func (f *Form) fireOnEnter(w *bufio.Writer, idx int) {
 		return
 	}
 	e.onEnter(e.key, f.collect())
-	if f.hasStatus {
-		f.updateStatusLine(w, idx)
-	}
+	f.afterCallback(w, idx)
 }
 
 // matchFnKey returns the function-key number (1–12) if b matches any known

@@ -580,6 +580,14 @@ func (mf *MultiForm) drawAll(w *bufio.Writer, p *Page, target int) {
 	p.form.entries[target].field.fieldRender(w)
 }
 
+// afterCallback shows the changes made by a user callback: field values, labels,
+// and the status line. The cursor must be on the active field of page p and
+// stays there.
+func (mf *MultiForm) afterCallback(w *bufio.Writer, p *Page, active int) {
+	p.form.refreshFields(w, active)
+	mf.updateStatusLine(w, p, active)
+}
+
 // ── full-page render ──────────────────────────────────────────────────────────
 
 // renderPage draws the complete fixed-height form:
@@ -746,14 +754,14 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 	// Fire onPageChange for the initial page.
 	if mf.onPageChange != nil {
 		mf.onPageChange(p.key, mf.collectAll())
-		mf.updateStatusLine(w, p, activeField)
+		mf.afterCallback(w, p, activeField)
 		w.Flush()
 	}
 
 	// Fire onEnter for the initial field.
 	if e0 := p.form.entries[activeField]; e0.onEnter != nil {
 		e0.onEnter(e0.key, p.form.collect())
-		mf.updateStatusLine(w, p, activeField)
+		mf.afterCallback(w, p, activeField)
 		w.Flush()
 	}
 
@@ -813,6 +821,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		// fire onExit on active field of current page
 		if e := oldPage.form.entries[activeField]; e.onExit != nil {
 			e.onExit(e.key, oldPage.form.collect())
+			mf.afterCallback(w, oldPage, activeField)
 		}
 		mf.clearAndRenderPage(w, mf.pages[newIdx], mf.fieldRow(oldPage, activeField), newField)
 		activeField = newField
@@ -820,12 +829,26 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		p = mf.pages[activePage]
 		if pageChanged && mf.onPageChange != nil {
 			mf.onPageChange(p.key, mf.collectAll())
-			mf.updateStatusLine(w, p, activeField)
+			mf.afterCallback(w, p, activeField)
 		}
 		// fire onEnter on new active field
 		if e := p.form.entries[activeField]; e.onEnter != nil {
 			e.onEnter(e.key, p.form.collect())
-			mf.updateStatusLine(w, p, activeField)
+		}
+		mf.afterCallback(w, p, activeField) // also shows a status set by OnSubmit
+	}
+
+	// moveField moves the focus within the current page, firing the callbacks.
+	moveField := func(next int) {
+		if e := p.form.entries[activeField]; e.onExit != nil {
+			e.onExit(e.key, p.form.collect())
+			mf.afterCallback(w, p, activeField)
+		}
+		p.form.moveTo(w, activeField, next)
+		activeField = next
+		if e := p.form.entries[activeField]; e.onEnter != nil {
+			e.onEnter(e.key, p.form.collect())
+			mf.afterCallback(w, p, activeField)
 		}
 	}
 
@@ -849,8 +872,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 			mf.SetStatus(invalid.Message, 0)
 			mf.statusInvalid = true
 		}
-		mf.updateStatusLine(w, p, activeField)
-		p.form.entries[activeField].field.fieldRender(w) // reflect any SetValue from OnEnter
+		mf.afterCallback(w, p, activeField)
 	}
 
 	// submit handles a submit request. If done is false the form stays open.
@@ -952,7 +974,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 					w.Flush()
 					return nil, err
 				}
-				mf.updateStatusLine(w, p, activeField)
+				mf.afterCallback(w, p, activeField)
 				w.Flush()
 				continue
 			}
@@ -966,7 +988,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 						w.Flush()
 						return nil, err
 					}
-					mf.updateStatusLine(w, p, activeField)
+					mf.afterCallback(w, p, activeField)
 					w.Flush()
 					continue
 				}
@@ -991,7 +1013,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		if e.onChange != nil {
 			if nv := e.field.fieldValue(); nv != prevVal {
 				e.onChange(e.key, nv)
-				mf.updateStatusLine(w, p, activeField)
+				mf.afterCallback(w, p, activeField)
 			}
 		}
 
@@ -1011,17 +1033,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 				continue
 			}
 			// Otherwise: advance to next field within the page.
-			if e.onExit != nil {
-				e.onExit(e.key, p.form.collect())
-			}
-			next := p.form.nextActive(activeField)
-			p.form.moveTo(w, activeField, next)
-			activeField = next
-			if ne := p.form.entries[activeField]; ne.onEnter != nil {
-				ne.onEnter(ne.key, p.form.collect())
-				mf.updateStatusLine(w, p, activeField)
-			}
-			p.form.entries[activeField].field.fieldRender(w)
+			moveField(p.form.nextActive(activeField))
 
 		case keyInterrupt:
 			finalRender()
@@ -1034,30 +1046,10 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 			return nil, ErrEOF
 
 		case keyNext, keyDown:
-			if e.onExit != nil {
-				e.onExit(e.key, p.form.collect())
-			}
-			next := p.form.nextActive(activeField)
-			p.form.moveTo(w, activeField, next)
-			activeField = next
-			if ne := p.form.entries[activeField]; ne.onEnter != nil {
-				ne.onEnter(ne.key, p.form.collect())
-				mf.updateStatusLine(w, p, activeField)
-			}
-			p.form.entries[activeField].field.fieldRender(w)
+			moveField(p.form.nextActive(activeField))
 
 		case keyPrev, keyUp:
-			if e.onExit != nil {
-				e.onExit(e.key, p.form.collect())
-			}
-			prev := p.form.prevActive(activeField)
-			p.form.moveTo(w, activeField, prev)
-			activeField = prev
-			if pe := p.form.entries[activeField]; pe.onEnter != nil {
-				pe.onEnter(pe.key, p.form.collect())
-				mf.updateStatusLine(w, p, activeField)
-			}
-			p.form.entries[activeField].field.fieldRender(w)
+			moveField(p.form.prevActive(activeField))
 		}
 
 		w.Flush()

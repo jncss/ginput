@@ -211,6 +211,13 @@ func TestRandomFormsScroll(t *testing.T) {
 				f.SetStatus("STATUS", 0)
 				below = append(below, "STATUS")
 			}
+			// What is typed in any other field is copied to the mirror field.
+			mirror := f.lastActive()
+			for i, e := range f.entries {
+				if e.interactive && i != mirror {
+					f.OnChange(e.key, func(_, v string) { f.SetValue(f.entries[mirror].key, v) })
+				}
+			}
 			active := f.firstActive()
 			var model []func() // applies to the model the key pressed before each snapshot
 			keys := snapKey
@@ -224,7 +231,10 @@ func TestRandomFormsScroll(t *testing.T) {
 					model = append(model, func() { active = f.prevActive(active) })
 				case 4:
 					keys += "x"
-					model = append(model, func() { texts[active] = typeX(texts[active]) })
+					model = append(model, func() {
+						texts[active] = typeX(texts[active])
+						texts[mirror] = texts[mirror][:3] + texts[active][3:]
+					})
 				}
 				keys += snapKey
 			}
