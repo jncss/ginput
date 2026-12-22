@@ -316,7 +316,8 @@ func (mf *MultiForm) WithSubmitFn(n int) *MultiForm {
 	return mf
 }
 
-// OnSubmit registers a callback called when the form is submitted.
+// OnSubmit registers a callback called when the form is submitted and all fields
+// meet their rules (see Page.WithRules).
 // fn receives the full results map (page key → field key → value).
 // If it returns a ValidationError (see Invalid and InvalidPage), the form stays
 // open with all its values so that the user can correct them. Any other non-nil
@@ -444,7 +445,7 @@ func (mf *MultiForm) globalHeaderLines() int {
 }
 
 // mayShowStatus reports whether the status area is or may become visible: any
-// callback can set a message.
+// callback can set a message, and rules show one when they are not met.
 func (mf *MultiForm) mayShowStatus() bool {
 	if mf.hasStatus || mf.onSubmit != nil || mf.onPageChange != nil || len(mf.fnHandlers) > 0 || len(mf.ctrlHandlers) > 0 {
 		return true
@@ -896,6 +897,10 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 			mf.ClearStatus()
 			mf.updateStatusLine(w, p, activeField)
 			w.Flush()
+		}
+		if invalid := mf.checkRules(); invalid != nil {
+			showInvalid(invalid)
+			return false, nil, nil
 		}
 		results = mf.collectAll()
 		if mf.onSubmit != nil {

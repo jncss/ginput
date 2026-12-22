@@ -21,6 +21,7 @@ type formField interface {
 	fieldKey(b []byte, w *bufio.Writer) keyResult // process a keystroke
 	fieldRenderClean(w *bufio.Writer)             // draw without decorations
 	fieldValue() string                           // current value as string
+	fieldEmpty() bool                             // no value entered, for Required
 	fieldSetValue(val string)                     // set current value programmatically
 	setLayout(marginLeft, cols int)               // set left column offset and terminal width (0 = unknown)
 	drawnWidth() int                              // columns used on screen, including the margin
@@ -47,6 +48,7 @@ func (f *textField) fieldInit() {
 func (f *textField) fieldRender(w *bufio.Writer)      { f.inp.redraw(w, f.buf, f.cursor) }
 func (f *textField) fieldRenderClean(w *bufio.Writer) { f.inp.redrawClean(w, f.buf) }
 func (f *textField) fieldValue() string               { return string(f.buf) }
+func (f *textField) fieldEmpty() bool                 { return strings.TrimSpace(string(f.buf)) == "" }
 func (f *textField) setLayout(marginLeft, cols int) {
 	f.inp.marginLeft, f.inp.cols = marginLeft, cols
 }
@@ -91,6 +93,7 @@ type formEntry struct {
 	onEnter     func(key string, values map[string]string) // fired when focus arrives
 	onExit      func(key string, values map[string]string) // fired when focus leaves
 	onChange    func(key string, value string)             // fired on each value change
+	rules       []Rule                                     // checked on submit
 }
 
 // ── Static / read-only form items ────────────────────────────────────────────
@@ -157,6 +160,7 @@ func (l *Label) WithTextColor(c Color) *Label { l.textColor = c; return l }
 // formField implementation for Label.
 func (l *Label) fieldInit()                                   {}
 func (l *Label) fieldValue() string                           { return "" }
+func (l *Label) fieldEmpty() bool                             { return false }
 func (l *Label) fieldSetValue(val string)                     { l.text = val }
 func (l *Label) fieldKey(b []byte, _ *bufio.Writer) keyResult { return staticKey(b) }
 func (l *Label) setLayout(marginLeft, cols int)               { l.marginLeft, l.cols = marginLeft, cols }
@@ -183,6 +187,7 @@ type separatorField struct{}
 
 func (s *separatorField) fieldInit()                                   {}
 func (s *separatorField) fieldValue() string                           { return "" }
+func (s *separatorField) fieldEmpty() bool                             { return false }
 func (s *separatorField) fieldSetValue(_ string)                       {}
 func (s *separatorField) fieldKey(b []byte, _ *bufio.Writer) keyResult { return staticKey(b) }
 func (s *separatorField) setLayout(_, _ int)                           {}
@@ -371,7 +376,8 @@ func (f *Form) WithFieldOffset(key string, x int) *Form {
 	return f
 }
 
-// OnSubmit registers a validation callback called when the form is submitted.
+// OnSubmit registers a validation callback called when the form is submitted and
+// all fields meet their rules (see WithRules).
 // If the callback returns a ValidationError (see Invalid), the form stays open
 // with all its values so that the user can correct them. With any other non-nil
 // error, Read returns that error immediately without clearing the form from the
@@ -644,14 +650,15 @@ func headerLines(header string) int {
 }
 
 // mayShowStatus reports whether the status area is or may become visible: any
-// callback can set a message.
+// callback can set a message, and rules show one when they are not met.
 func (f *Form) mayShowStatus() bool {
 	return f.hasStatus || f.onSubmit != nil || len(f.fnHandlers) > 0 || len(f.ctrlHandlers) > 0 || f.hasFieldCallbacks()
 }
 
+// hasFieldCallbacks reports whether any field has callbacks or rules.
 func (f *Form) hasFieldCallbacks() bool {
 	for _, e := range f.entries {
-		if e.onEnter != nil || e.onExit != nil || e.onChange != nil {
+		if e.onEnter != nil || e.onExit != nil || e.onChange != nil || len(e.rules) > 0 {
 			return true
 		}
 	}
@@ -834,6 +841,10 @@ func (f *Form) Read() (map[string]string, error) {
 			f.ClearStatus()
 			f.updateStatusLine(w, active)
 			w.Flush()
+		}
+		if invalid := f.checkRules(); invalid != nil {
+			active = f.showInvalid(w, active, invalid)
+			return false, nil, nil
 		}
 		results = f.collect()
 		if f.onSubmit != nil {

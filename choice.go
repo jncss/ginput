@@ -61,7 +61,7 @@ func (o *Option) UnmarshalJSON(data []byte) error {
 //   - Shift-Tab / ↑ : previous field (in a Form), previous option (standalone)
 //
 // There is always an option selected, the first one by default. To make the
-// user choose, add a first option with an empty value and check it in OnSubmit.
+// user choose, add a first option with an empty value and the rule Required.
 type SelectInput struct {
 	options     []Option
 	prompt      string
@@ -72,6 +72,7 @@ type SelectInput struct {
 	out         io.Writer
 	marginLeft  int                 // left column offset applied by the parent Form
 	normalize   func(string) string // applied to values before looking them up
+	emptyValue  string              // value that Required rejects
 }
 
 // NewSelect creates a SelectInput whose options have the same value and label.
@@ -333,6 +334,7 @@ func (f *selectField) fieldInit()                       { f.current = f.s.defaul
 func (f *selectField) fieldRender(w *bufio.Writer)      { f.s.render(w, f.current) }
 func (f *selectField) fieldRenderClean(w *bufio.Writer) { f.s.renderClean(w, f.current) }
 func (f *selectField) fieldValue() string               { return f.s.value(f.current) }
+func (f *selectField) fieldEmpty() bool                 { return f.fieldValue() == f.s.emptyValue }
 func (f *selectField) setLayout(marginLeft, _ int)      { f.s.marginLeft = marginLeft }
 
 func (f *selectField) fieldKey(b []byte, w *bufio.Writer) keyResult {
@@ -362,6 +364,7 @@ type BoolInput struct {
 // NewBool creates a BoolInput that shows Yes and No, with No selected.
 func NewBool() *BoolInput {
 	sel := NewSelect().WithOption("true", "Yes").WithOption("false", "No").WithDefault("false")
+	sel.emptyValue = "false"
 	sel.normalize = func(value string) string { // accept the forms of strconv.ParseBool
 		if v, err := strconv.ParseBool(value); err == nil {
 			return strconv.FormatBool(v)

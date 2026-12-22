@@ -12,8 +12,8 @@
       "pageHeader": "Personal data",
       "pageHeaderColor": "cyan",
       "fields": [
-        { "key": "name",  "prompt": "Full name    : ", "maxLen": 40 },
-        { "key": "email", "prompt": "E-mail       : ", "maxLen": 60 },
+        { "key": "name",  "prompt": "Full name    : ", "maxLen": 40, "required": true },
+        { "key": "email", "prompt": "E-mail       : ", "maxLen": 60, "format": "email" },
         { "key": "phone", "prompt": "Phone        : ", "maxLen": 20 }
       ]
     },
@@ -35,7 +35,8 @@
       "pageHeaderColor": "yellow",
       "fields": [
         { "key": "username",  "prompt": "Username     : ", "maxLen": 30 },
-        { "key": "password",  "prompt": "Password     : ", "maxLen": 30, "mask": "*" },
+        { "key": "password",  "prompt": "Password     : ", "maxLen": 30, "mask": "*", "required": true, "minLen": 4,
+          "message": "The password needs at least 4 characters" },
         { "key": "password2", "prompt": "Confirm pwd  : ", "maxLen": 30, "mask": "*" },
         { "key": "news",      "prompt": "Newsletter   : ", "type": "bool" }
       ]

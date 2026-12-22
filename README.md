@@ -18,18 +18,19 @@ Terminal is put into *raw* mode; all rendering and editing is managed internally
 5. [Lists and yes/no (`SelectInput`, `BoolInput`)](#lists-and-yesno-selectinput-boolinput)
 6. [Validators](#validators)
 7. [Interactive forms (`Form`)](#interactive-forms-form)
-8. [Form layout](#form-layout)
-9. [Labels and separators](#labels-and-separators)
-10. [Status line](#status-line)
-11. [Stay-on-form mode and `OnSubmit`](#stay-on-form-mode-and-onsubmit)
-12. [Field callbacks](#field-callbacks)
-13. [JSON-defined forms](#json-defined-forms)
-14. [Persisting form values](#persisting-form-values)
-15. [Color system](#color-system)
-16. [Errors](#errors)
-17. [Multi-page forms (`MultiForm`)](#multi-page-forms-multiform)
-18. [Project structure](#project-structure)
-19. [License](#license)
+8. [Field rules](#field-rules)
+9. [Form layout](#form-layout)
+10. [Labels and separators](#labels-and-separators)
+11. [Status line](#status-line)
+12. [Stay-on-form mode and `OnSubmit`](#stay-on-form-mode-and-onsubmit)
+13. [Field callbacks](#field-callbacks)
+14. [JSON-defined forms](#json-defined-forms)
+15. [Persisting form values](#persisting-form-values)
+16. [Color system](#color-system)
+17. [Errors](#errors)
+18. [Multi-page forms (`MultiForm`)](#multi-page-forms-multiform)
+19. [Project structure](#project-structure)
+20. [License](#license)
 
 ---
 
@@ -274,16 +275,12 @@ form.
 | **Ctrl-C** / **Ctrl-D** | `ErrInterrupt` / `ErrEOF` |
 
 An option is always selected. To make the user choose one, start with an empty
-option and reject it when the form is submitted:
+option and make the field required:
 
 ```go
-form.AddSelect("size", ginput.NewSelect().WithOption("", "Choose…").WithOption("s", "Small"))
-form.OnSubmit(func(v map[string]string) error {
-    if v["size"] == "" {
-        return ginput.Invalid("size", "Choose a size")
-    }
-    return nil
-})
+form.
+    AddSelect("size", ginput.NewSelect().WithOption("", "Choose…").WithOption("s", "Small")).
+    WithRules("size", ginput.Required().Message("Choose a size"))
 ```
 
 ---
@@ -390,6 +387,7 @@ form := ginput.NewForm()
 
 | Method | Description |
 |---|---|
+| `WithRules(key string, rules ...Rule)` | Conditions to submit the form (see [Field rules](#field-rules)) |
 | `OnSubmit(fn func(map[string]string) error)` | Callback on submit; return `Invalid(field, msg)` to keep the form open, any other error → `Read` returns it |
 | `WithSubmitKey(key byte)` | Submit trigger key (default `'\r'` = Enter) |
 | `WithSubmitFn(n int)` | F-key 1–12 as submit trigger; Enter always advances |
@@ -462,6 +460,54 @@ First name: [Joan________________]
 Last name:  [____________________]
 Email:      [_______________________________________]
 Password:   [********************************]
+```
+
+---
+
+## Field rules
+
+Rules are conditions that a field must meet to submit the form. They are checked
+before `OnSubmit`; if one is not met the form stays open, its message is shown in
+the status line, and the cursor moves to the field.
+
+```go
+form.
+    WithRules("name",  ginput.Required().Message("Cal indicar un nom")).
+    WithRules("email", ginput.Required(), ginput.Email()).
+    WithRules("zip",   ginput.Pattern(`\d{5}`).Message("The ZIP code has 5 digits")).
+    WithRules("birth", ginput.Date("DD/MM/YYYY"))
+```
+
+| Rule | The value must |
+|---|---|
+| `Required()` | Not be empty: some text, a number other than zero, an option with a value, or *yes* |
+| `MinLen(n int)` | Have at least `n` characters |
+| `Pattern(expr string)` | Match the whole regular expression (panics if it is not valid) |
+| `Email()` | Look like an e-mail address |
+| `Date(format string)` | Be a date that exists, with `DD`, `MM` and `YYYY` in any order |
+| `Check(fn func(string) error)` | Be accepted by `fn`, whose error is shown |
+
+- `.Message(text)` changes the message of any rule, for example to translate it.
+- An empty field only fails `Required` and `Check`, so optional fields can have a
+  format.
+- Rules of a field are checked in order, and fields from first to last. Only the
+  first problem is shown.
+- In a `MultiForm`, add them with `Page.WithRules`. All pages are checked, and the
+  form goes to the page of the field.
+- Rules do not apply to fields read on their own, without a form.
+
+To compare several fields, such as a repeated password, use
+[`OnSubmit`](#onsubmit). To reject characters while typing, use
+[validators](#validators).
+
+In JSON:
+
+```json
+{ "key": "name",  "maxLen": 40, "required": true, "minLen": 2 },
+{ "key": "email", "maxLen": 60, "format": "email", "message": "Correu incorrecte" },
+{ "key": "birth", "maxLen": 10, "format": "date:DD/MM/YYYY" },
+{ "key": "zip",   "maxLen": 5,  "pattern": "\\d{5}" },
+{ "key": "terms", "type": "bool", "required": true, "message": "You must accept the terms" }
 ```
 
 ---
@@ -676,7 +722,8 @@ Terminal appearance (status visible for 4 seconds after each submit):
 
 ### `OnSubmit`
 
-`OnSubmit` registers a callback invoked when the form is submitted.
+`OnSubmit` registers a callback invoked when the form is submitted and all fields
+meet their [rules](#field-rules).
 What it returns decides what happens next:
 
 | Return value | Effect |
@@ -687,8 +734,8 @@ What it returns decides what happens next:
 
 ```go
 form.OnSubmit(func(v map[string]string) error {
-    if v["name"] == "" {
-        return ginput.Invalid("name", "Name is required") // stay and correct
+    if v["password"] != v["password2"] {
+        return ginput.Invalid("password", "Passwords do not match") // stay and correct
     }
     if err := save(v); err != nil {
         return err // Read returns this error
@@ -949,6 +996,11 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | `options` | []option | select | Choices (required): strings, or objects with `value` and `label` |
 | `yesLabel`, `noLabel` | string | bool | Texts for true and false (default `"Yes"`, `"No"`) |
 | `validators` | []string | text | Validator expressions (AND-combined) |
+| `required` | bool | all fields | Reject an empty field on submit (see [Field rules](#field-rules)) |
+| `minLen` | int | text | Minimum characters, if not empty |
+| `pattern` | string | text | Regular expression for the whole value |
+| `format` | string | text | `"email"`, `"date"` (`YYYY-MM-DD`) or another date format, e.g. `"date:DD/MM/YYYY"` |
+| `message` | string | all fields | Shown when any of the previous four is not met |
 | `promptColor` | string | all except separator | Color for prompt/label prefix |
 | `inputColor` | string | text, numeric, select, bool | Color for the editable area |
 | `text` | string | label | Message content |
@@ -1117,6 +1169,7 @@ The same field methods available on `Form` are mirrored on `Page`:
 | `AddBool(key string, b *BoolInput) *Page` | Yes/no field |
 | `AddLabel(key string, l *Label) *Page` | Read-only label |
 | `AddSeparator() *Page` | Blank separator line |
+| `WithRules(key string, rules ...Rule) *Page` | Conditions to submit the form (see [Field rules](#field-rules)) |
 | `GetLabel(key string) *Label` | Retrieve a label at runtime |
 
 #### Page configuration (chainable)
@@ -1428,6 +1481,7 @@ ginput/
 ├── ginput.go        ← Input + Color system
 ├── validators.go    ← predefined validators
 ├── numeric.go       ← NumericInput
+├── rules.go         ← field rules: Required, MinLen, Pattern, Email, Date, Check
 ├── choice.go        ← SelectInput + BoolInput
 ├── form.go          ← Form + Label + status line
 ├── viewport.go      ← scrolling of forms taller than the terminal

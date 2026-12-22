@@ -49,15 +49,9 @@ func main() {
 		AddSelect("lang", ginput.NewSelect().WithPrompt("Language:   ").
 			WithOption("ca", "Català").WithOption("es", "Español").WithOption("en", "English")).
 		AddBool("news", ginput.NewBool().WithPrompt("Newsletter: ")).
-		OnSubmit(func(v map[string]string) error {
-			if v["first"] == "" {
-				return fmt.Errorf("first name is required")
-			}
-			if len(v["pass"]) < 4 {
-				return fmt.Errorf("password must be at least 4 characters")
-			}
-			return nil
-		}).
+		WithRules("first", ginput.Required().Message("First name is required")).
+		WithRules("email", ginput.Email()).
+		WithRules("pass", ginput.Required(), ginput.MinLen(4)).
 		Read()
 	if err != nil {
 		handleErr(err)

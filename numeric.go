@@ -443,6 +443,8 @@ func (f *numericField) fieldValue() string {
 	return f.n.formatClean(f.value)
 }
 
+func (f *numericField) fieldEmpty() bool { return f.value.abs == 0 }
+
 func (f *numericField) fieldSetValue(val string) {
 	saved := f.n.defaultVal
 	f.n.defaultVal = val

@@ -52,6 +52,11 @@ type FieldDef struct {
 	YesLabel    string   `json:"yesLabel,omitempty"`   // bool: text for true (default "Yes")
 	NoLabel     string   `json:"noLabel,omitempty"`    // bool: text for false (default "No")
 	Validators  []string `json:"validators,omitempty"` // validator expressions applied to text fields
+	Required    bool     `json:"required,omitempty"`   // reject an empty field on submit (see the rule Required)
+	MinLen      int      `json:"minLen,omitempty"`     // text: minimum runes, if not empty
+	Pattern     string   `json:"pattern,omitempty"`    // text: regular expression for the whole value
+	Format      string   `json:"format,omitempty"`     // text: "email", "date" (YYYY-MM-DD) or e.g. "date:DD/MM/YYYY"
+	Message     string   `json:"message,omitempty"`    // shown when required, minLen, pattern or format are not met
 	PromptColor string   `json:"promptColor,omitempty"`
 	InputColor  string   `json:"inputColor,omitempty"`
 	OffsetX     int      `json:"offsetX,omitempty"` // extra left-column margin for this field only
@@ -340,6 +345,15 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 		default:
 			return nil, fmt.Errorf("ginput: field %q: unknown type %q (want \"text\", \"numeric\", \"select\", \"bool\", \"label\", or \"separator\")", fd.Key, fd.Type)
 		}
+		if fd.Type == "label" || fd.Type == "separator" {
+			continue
+		}
+		rules, err := fd.rules()
+		if err != nil {
+			return nil, err
+		}
+		added := f.entries[len(f.entries)-1]
+		added.rules = rules
 	}
 	return f, nil
 }
