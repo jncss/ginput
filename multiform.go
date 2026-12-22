@@ -190,7 +190,7 @@ func (p *Page) SetValue(key string, val string) {
 //   - PageDown        : next page (wraps)
 //   - PageUp          : previous page (wraps)
 //   - Enter           : advance field; submit on the last field of the last page
-//   - Ctrl-C          : ErrInterrupt
+//   - Ctrl-C          : ErrInterrupt (also Esc, after WithEscCancel)
 //   - Ctrl-D          : ErrEOF (only when the active field is empty)
 //
 // Results are returned as map[string]map[string]string keyed first by page key,
@@ -209,6 +209,7 @@ type MultiForm struct {
 	submitSeqs    [][]byte
 	onSubmit      func(map[string]map[string]string) error
 	onPageChange  func(pageKey string, values map[string]map[string]string)
+	escCancel     bool
 	stayOnForm    bool
 	focusPageKey  string // page to focus after a stay-on-form redraw
 	focusFieldKey string // field within that page to focus
@@ -371,6 +372,14 @@ func (mf *MultiForm) OnSubmit(fn func(map[string]map[string]string) error) *Mult
 // Returns the same *MultiForm for chaining.
 func (mf *MultiForm) OnPageChange(fn func(pageKey string, values map[string]map[string]string)) *MultiForm {
 	mf.onPageChange = fn
+	return mf
+}
+
+// WithEscCancel makes the Esc key cancel the form like Ctrl-C, from any page. See
+// Form.WithEscCancel; that of the forms of the pages is ignored.
+// Returns the same *MultiForm for chaining.
+func (mf *MultiForm) WithEscCancel() *MultiForm {
+	mf.escCancel = true
 	return mf
 }
 
@@ -1013,6 +1022,12 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		}
 		if msg.err != nil {
 			return nil, msg.err
+		}
+
+		if mf.escCancel && len(msg.data) == 1 && msg.data[0] == byteEsc {
+			finalRender()
+			w.Flush()
+			return nil, ErrInterrupt
 		}
 
 		// PageDown → next page.

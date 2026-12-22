@@ -640,6 +640,7 @@ form := ginput.NewForm()
 | `OnSubmit(fn func(map[string]string) error)` | Callback on submit; return `Invalid(field, msg)` to keep the form open, any other error → `Read` returns it |
 | `WithSubmitKey(key byte)` | Submit trigger key (default `'\r'` = Enter) |
 | `WithSubmitFn(n int)` | F-key 1–12 as submit trigger; Enter always advances |
+| `WithEscCancel()` | Esc cancels the form, like Ctrl-C. By default it does nothing |
 | `WithStayOnForm(clearKeys ...string)` | Keep form active after each submit (see [Stay-on-form](#stay-on-form-mode-and-onsubmit)) |
 | `Focus(key string)` | Field to focus after stay-on-form redraw |
 | `OnEnter(key string, fn)` | Callback fired when focus arrives at a field (see [Field callbacks](#field-callbacks)) |
@@ -681,6 +682,7 @@ by the names given when the fields were added. Labels and separators are omitted
 | **Shift-Tab** / **↑** | Previous field (circular) |
 | **Enter** | Next field; submit on last field (or always advance if a custom submit key is set) |
 | **Ctrl-C** | `ErrInterrupt` |
+| **Esc** | Nothing, or `ErrInterrupt` after `WithEscCancel`. If a list is open, it only closes the list |
 | **Ctrl-D** | `ErrEOF` (not if the active field is a text field with text or a number other than zero) |
 
 All single-field editing keys (←/→, Home, End, Ctrl-A/E/K/U,
@@ -1068,7 +1070,7 @@ form.WithStayOnForm("table")   // reset only "table" after each submit
 form.Focus("table")            // put cursor on "table" after redraw
 ```
 
-The form only exits via **Ctrl-C**, **Ctrl-D**, or when `OnSubmit` returns an
+The form only exits via **Ctrl-C** (or **Esc**, after `WithEscCancel`), **Ctrl-D**, or when `OnSubmit` returns an
 error other than `Invalid`.
 
 ### `Focus`
@@ -1282,6 +1284,7 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | `contentOffsetX` | int | Extra left margin for fields only |
 | `submitKey` | int | ASCII code of the submit key (0 = Enter) |
 | `submitFn` | int | F-key number 1–12 as submit trigger |
+| `escCancel` | bool | Esc cancels the form, like Ctrl-C |
 | `fields` | array | Field definitions (see below) |
 
 ### Field JSON keys
@@ -1434,7 +1437,7 @@ Unrecognised strings are passed through as raw ANSI escape sequences.
 ## Errors
 
 ```go
-var ErrInterrupt   = errors.New("interrupted") // Ctrl-C
+var ErrInterrupt   = errors.New("interrupted") // Ctrl-C, or Esc after WithEscCancel
 var ErrEOF         = errors.New("EOF")         // Ctrl-D on empty
 var ErrNotTerminal = errors.New("ginput: input is not a terminal")
 ```
@@ -1570,6 +1573,7 @@ Reads from `os.Stdin`, writes to `os.Stdout`.
 | `WithStatusColor(c Color) *MultiForm` | Enable status area with the given color |
 | `WithSubmitKey(key byte) *MultiForm` | Override the submit byte (default `\r`) |
 | `WithSubmitFn(n int) *MultiForm` | Use function key F*n* as the submit trigger |
+| `WithEscCancel() *MultiForm` | Esc cancels the form from any page, like Ctrl-C |
 | `WithStayOnForm() *MultiForm` | Stay active after each submit (exit only on Ctrl-C / Ctrl-D / OnSubmit error other than `Invalid`) |
 | `Focus(pageKey, fieldKey string) *MultiForm` | Focus target after a stay-on-form redraw |
 
@@ -1620,6 +1624,7 @@ Errors: the same as in a `Form` (see [Errors](#errors)).
 | PageUp | Previous page (wraps) |
 | Enter | Advance field; on last field of a non-last page moves to next page; on last field of last page submits |
 | Ctrl-C | Return `ErrInterrupt` |
+| Esc | Return `ErrInterrupt`, only after `WithEscCancel` |
 | Ctrl-D | Return `ErrEOF` (not if the active field is a text field with text or a number other than zero) |
 
 ---
@@ -1699,6 +1704,7 @@ After creation you can chain any of the builder methods before calling `Read()`.
 | `offsetY` | int | Blank lines printed above the form |
 | `submitKey` | int | ASCII code of the submit key (0 or omit = Enter / `\r`) |
 | `submitFn` | int | F-key number 1–12 as submit trigger (ignored when `submitKey` ≠ 0) |
+| `escCancel` | bool | Esc cancels the form, like Ctrl-C |
 | `pages` | array | Ordered list of page definitions (see below) |
 
 #### Page JSON keys (`PageDef`)
@@ -1845,6 +1851,7 @@ ginput/
 ├── formvalues.go    ← SaveValues / LoadValues / LoadAndApplyDefaults, and the same for MultiForm
 ├── fnkeys.go        ← F1–F12 key sequences
 ├── keyreader.go     ← splits terminal input into single keys
+├── inputready_*.go  ← waits for the rest of a key, on each system
 ├── multiform.go     ← MultiForm + Page
 ├── README.md        ← this file
 └── example/

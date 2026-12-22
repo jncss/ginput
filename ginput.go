@@ -29,7 +29,8 @@ import (
 
 // Sentinel errors returned by Read.
 var (
-	// ErrInterrupt is returned when the user presses Ctrl-C.
+	// ErrInterrupt is returned when the user presses Ctrl-C, or Esc in a form
+	// with WithEscCancel.
 	ErrInterrupt = errors.New("interrupted")
 	// ErrEOF is returned when the user presses Ctrl-D on an empty line.
 	ErrEOF = errors.New("EOF")

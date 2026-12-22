@@ -20,6 +20,10 @@ const (
 // Polling works on every platform, unlike the SIGWINCH signal.
 const resizePoll = 200 * time.Millisecond
 
+// escDelay is how long the rest of a key can take to arrive after its ESC byte, if
+// a slow connection splits it. Otherwise, an arrow would be taken as Escape.
+const escDelay = 50 * time.Millisecond
+
 // waitEvent tells why keyReader.wait returned.
 type waitEvent int
 
@@ -82,6 +86,15 @@ func (r *keyReader) close() {
 // next blocks until one complete key is available.
 func (r *keyReader) next() ([]byte, error) {
 	for {
+		if len(r.buf) == 1 && r.buf[0] == byteEsc && inputReady(r.fd, escDelay) {
+			rb := make([]byte, 256)
+			n, _ := r.in.Read(rb)                      // an error will come again in the next read
+			if n > 0 && rb[0] != '[' && rb[0] != 'O' { // another key
+				r.buf = rb[:n]
+				return []byte{byteEsc}, nil
+			}
+			r.buf = append(r.buf, rb[:n]...)
+		}
 		if n := keyLen(r.buf); n > 0 {
 			key := r.buf[:n:n]
 			r.buf = r.buf[n:]
@@ -158,7 +171,8 @@ func keyLen(b []byte) int {
 		return size
 	}
 
-	// A lone ESC at the end of the input is the Escape key itself.
+	// A lone ESC at the end of the input is the Escape key itself: next has
+	// already waited for the rest.
 	if len(b) == 1 || b[1] == byteEsc || b[1] == byteCtrlC {
 		return 1
 	}

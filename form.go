@@ -203,7 +203,7 @@ func (s *separatorField) fieldRenderClean(_ *bufio.Writer)             {}
 //   - Tab / ↓ arrow    : move focus to the next field
 //   - Shift-Tab / ↑ arrow : move focus to the previous field
 //   - Enter (default) : advance to the next field; submit on the last field
-//   - Ctrl-C          : return ErrInterrupt
+//   - Ctrl-C          : return ErrInterrupt (also Esc, after WithEscCancel)
 //   - Ctrl-D          : return ErrEOF (not on a text field with text or a
 //     numeric field other than zero)
 //
@@ -233,6 +233,7 @@ type Form struct {
 	footerColor    Color
 	labelColor     Color    // default prompt color for all fields
 	inputColor     Color    // default editable-area color for all fields
+	escCancel      bool     // Esc is like Ctrl-C
 	stayOnForm     bool     // keep the form active after each submit
 	clearKeys      []string // fields to reset on stay-on-form submit (nil = all)
 	focusKey       string   // key of the field to activate after a stay-on-form redraw
@@ -814,6 +815,15 @@ func (f *Form) WithOutput(w io.Writer) *Form {
 	return f
 }
 
+// WithEscCancel makes the Esc key cancel the form like Ctrl-C: Read returns
+// ErrInterrupt. By default Esc does nothing. While a list is open, Esc only
+// closes the list.
+// Returns the same *Form so calls can be chained.
+func (f *Form) WithEscCancel() *Form {
+	f.escCancel = true
+	return f
+}
+
 // WithStayOnForm enables "stay on form" mode: after each successful submit the
 // form remains active instead of returning. The optional clearKeys list names
 // which fields are reset to their configured defaults; if no keys are given,
@@ -848,7 +858,8 @@ func (f *Form) Focus(key string) *Form {
 // field. Tab / Shift-Tab always navigate between fields.
 //
 // Errors:
-//   - ErrInterrupt  when Ctrl-C is pressed on any field.
+//   - ErrInterrupt  when Ctrl-C is pressed on any field, or Esc after
+//     WithEscCancel.
 //   - ErrEOF        when Ctrl-D is pressed on an empty active field.
 //   - The error returned by OnSubmit, unless it is a ValidationError.
 //   - ErrNotTerminal if the input is not a terminal.
@@ -958,6 +969,12 @@ func (f *Form) Read() (map[string]string, error) {
 		}
 
 		e := f.entries[active]
+
+		if f.escCancel && len(msg.data) == 1 && msg.data[0] == byteEsc {
+			f.finalRender(w, active)
+			w.Flush()
+			return nil, ErrInterrupt
+		}
 
 		// Intercept OnCtrl / OnFn handlers before field or submit logic.
 		if f.ctrlHandlers != nil && len(msg.data) == 1 && msg.data[0] >= 1 && msg.data[0] <= 26 {

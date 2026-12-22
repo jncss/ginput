@@ -99,6 +99,7 @@ type FieldDef struct {
 type FormDef struct {
 	SubmitKey      int        `json:"submitKey,omitempty"`
 	SubmitFn       int        `json:"submitFn,omitempty"`       // F-key number 1-12
+	EscCancel      bool       `json:"escCancel,omitempty"`      // Esc cancels the form, like Ctrl-C
 	Header         string     `json:"header,omitempty"`         // optional static text rendered above the fields
 	HeaderColor    string     `json:"headerColor,omitempty"`    // ANSI color name for the header
 	Footer         string     `json:"footer,omitempty"`         // optional static text rendered below the fields
@@ -197,6 +198,9 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 		f.WithSubmitKey(byte(def.SubmitKey))
 	} else if def.SubmitFn >= 1 && def.SubmitFn <= 12 {
 		f.WithSubmitFn(def.SubmitFn)
+	}
+	if def.EscCancel {
+		f.WithEscCancel()
 	}
 	if def.Footer != "" {
 		f.WithFooter(def.Footer)
@@ -624,7 +628,8 @@ type MultiFormDef struct {
 	OffsetY     int       `json:"offsetY,omitempty"`
 	SubmitKey   int       `json:"submitKey,omitempty"`
 	SubmitFn    int       `json:"submitFn,omitempty"`
-	Messages    *Messages `json:"messages,omitempty"` // texts shown by the form itself, to translate them
+	EscCancel   bool      `json:"escCancel,omitempty"` // Esc cancels the form, like Ctrl-C
+	Messages    *Messages `json:"messages,omitempty"`  // texts shown by the form itself, to translate them
 	Pages       []PageDef `json:"pages"`
 }
 
@@ -709,6 +714,9 @@ func NewMultiFormFromDef(def MultiFormDef) (*MultiForm, error) {
 		mf.WithSubmitKey(byte(def.SubmitKey))
 	} else if def.SubmitFn >= 1 && def.SubmitFn <= 12 {
 		mf.WithSubmitFn(def.SubmitFn)
+	}
+	if def.EscCancel {
+		mf.WithEscCancel()
 	}
 	if def.Messages != nil {
 		mf.WithMessages(*def.Messages)
