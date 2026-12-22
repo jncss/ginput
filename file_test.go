@@ -195,7 +195,11 @@ func TestFilePaths(t *testing.T) {
 			}
 			return path
 		}
-		f := newFileField(NewFile().WithDir(filepath.FromSlash(c.dir)))
+		dir := filepath.FromSlash(c.dir)
+		if strings.HasPrefix(c.dir, "/") { // on Windows, on the drive of home and not on the current one
+			dir = native(c.dir)
+		}
+		f := newFileField(NewFile().WithDir(dir))
 		f.buf = []rune(filepath.FromSlash(c.typed))
 		if got := f.fieldValue(); got != native(c.value) {
 			t.Errorf("%q in %q: value %q, want %q", c.typed, c.dir, got, native(c.value))
