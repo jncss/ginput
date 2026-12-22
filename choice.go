@@ -191,15 +191,7 @@ func (s *SelectInput) Read() (string, error) {
 	w.Flush()
 
 	cols := kr.cols
-	host := listHost{
-		row:    func() int { return 0 },
-		redraw: func() { s.render(w, f.current) },
-		resize: func(int) {
-			eraseForResize(w, kr.cols >= cols || f.drawnWidth() <= kr.cols, 0, 0)
-			cols = kr.cols
-			s.render(w, f.current)
-		},
-	}
+	host := soloHost(w, kr, f, &cols, func() { s.render(w, f.current) })
 	open := s.listRows > 0 && len(s.options) > 0
 	for {
 		var key []byte
@@ -408,6 +400,36 @@ func (f *selectField) fieldRenderClean(w *bufio.Writer) { f.s.renderClean(w, f.c
 func (f *selectField) fieldValue() string               { return f.s.value(f.current) }
 func (f *selectField) fieldEmpty() bool                 { return f.fieldValue() == f.s.emptyValue }
 func (f *selectField) setLayout(marginLeft, _ int)      { f.s.marginLeft = marginLeft }
+
+func (f *selectField) openBox() *listBox { return newSelectBox(f.s, f.current) }
+
+func (f *selectField) boxKey(*listBox, []byte) bool { return false }
+
+func (f *selectField) choose(b *listBox, _ keyResult) bool {
+	f.current = b.selected()
+	return true
+}
+
+// newSelectBox returns the open list of s, with the option at index current.
+func newSelectBox(s *SelectInput, current int) *listBox {
+	var labels []string
+	for _, o := range s.options {
+		labels = append(labels, o.Label)
+	}
+	start := s.marginLeft + textWidth(s.prompt)
+	b := &listBox{
+		drawFirst: func(w *bufio.Writer, filter, counter string, _ int) (column, width int) {
+			s.renderBox(w, filter, counter)
+			return start + 2 + textWidth(filter), start + 4 + s.labelWidth() + textWidth(counter)
+		},
+		indent:     start,
+		inputColor: s.inputColor,
+		maxRows:    min(s.listRows, len(s.options)),
+		maxFilter:  s.labelWidth(), // a wider filter cannot match
+	}
+	b.setOptions(labels, nil, current)
+	return b
+}
 
 func (f *selectField) fieldKey(b []byte, w *bufio.Writer) keyResult {
 	return f.s.handleKey(b, &f.current, w)

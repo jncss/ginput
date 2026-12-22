@@ -41,7 +41,8 @@
         { "key": "password",  "prompt": "Password     : ", "maxLen": 30, "mask": "*", "required": true, "minLen": 4,
           "message": "The password needs at least 4 characters" },
         { "key": "password2", "prompt": "Confirm pwd  : ", "maxLen": 30, "mask": "*" },
-        { "key": "news",      "prompt": "Newsletter   : ", "type": "bool" }
+        { "key": "news",      "prompt": "Newsletter   : ", "type": "bool" },
+        { "key": "photo",     "prompt": "Photo        : ", "type": "file", "dir": "~", "extensions": [".png", ".jpg", ".jpeg"] }
       ]
     }
   ]

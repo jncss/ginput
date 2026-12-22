@@ -82,6 +82,14 @@ func (p *Page) AddDate(key string, d *DateInput) *Page {
 	return p
 }
 
+// AddFile appends a field for the path of a file or folder to the page. See
+// Form.AddFile.
+// Returns the same *Page for chaining.
+func (p *Page) AddFile(key string, fi *FileInput) *Page {
+	p.form.AddFile(key, fi)
+	return p
+}
+
 // AddBool appends a yes/no field to the page. Its value is "true" or "false".
 // Returns the same *Page for chaining.
 func (p *Page) AddBool(key string, b *BoolInput) *Page {
@@ -600,15 +608,15 @@ func (mf *MultiForm) layout(cols, rows int) {
 // resize draws page p again for a new terminal size, with the cursor on the
 // field at index active.
 func (mf *MultiForm) resize(w *bufio.Writer, p *Page, active, cols, rows int) {
-	mf.resizeFrom(w, p, p.form.view.row(active), active, cols, rows)
+	mf.resizeFrom(w, p, p.form.view.row(active), 0, active, cols, rows)
 }
 
 // resizeFrom is like resize, but with the cursor on the given row of the fields
-// area at the start.
-func (mf *MultiForm) resizeFrom(w *bufio.Writer, p *Page, row, active, cols, rows int) {
+// area at the start, and an open list of the given width (0 = none).
+func (mf *MultiForm) resizeFrom(w *bufio.Writer, p *Page, row, width, active, cols, rows int) {
 	up := mf.globalHeaderLines() + mf.maxPHLines + row
 	headers := mf.offsetX + max(textBlockWidth(mf.header), textBlockWidth(p.pageHeader))
-	fits := cols >= mf.cols || max(p.form.drawnWidth(), headers) <= cols
+	fits := cols >= mf.cols || max(width, p.form.drawnWidth(), headers) <= cols
 	mf.layout(cols, rows)
 	p.form.scrollTo(active)
 	eraseForResize(w, fits, up, mf.offsetY)

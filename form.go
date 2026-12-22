@@ -54,9 +54,12 @@ func (f *textField) setLayout(marginLeft, cols int) {
 func (f *textField) drawnWidth() int {
 	width := f.inp.bufWidth(f.buf)
 	if f.inp.showField {
-		width = max(width, f.inp.maxLen)
+		width = max(width, f.inp.fieldWidth())
 	}
-	return f.inp.marginLeft + textWidth(f.inp.prompt) + 2*f.inp.bracketOffset() + width
+	if f.inp.width > 0 { // a longer text scrolls
+		width = f.inp.width
+	}
+	return f.inp.marginLeft + textWidth(f.inp.prompt) + 2*f.inp.bracketOffset() + width + textWidth(f.inp.hint)
 }
 
 func (f *textField) fieldSetValue(val string) {
@@ -318,6 +321,22 @@ func (f *Form) AddDate(key string, d *DateInput) *Form {
 	return f
 }
 
+// AddFile appends a field for the path of a file or folder to the form. Its
+// value is an absolute path, or empty. The form cannot be submitted with a path
+// that does not exist (see FileInput.WithNew).
+// Returns the same *Form so calls can be chained.
+func (f *Form) AddFile(key string, fi *FileInput) *Form {
+	if f.labelColor != "" && fi.inp.promptColor == "" {
+		fi.WithPromptColor(f.labelColor)
+	}
+	if f.inputColor != "" && fi.inp.inputColor == "" {
+		fi.WithInputColor(f.inputColor)
+	}
+	field := &fileField{fi: fi, textField: textField{inp: fi.inp}}
+	f.entries = append(f.entries, &formEntry{key: key, field: field, interactive: true})
+	return f
+}
+
 // AddLabel appends a *Label to the form.
 // Labels are displayed but not editable; they are skipped during navigation
 // and do not appear in the results map.
@@ -550,7 +569,8 @@ func (f *Form) GetValue(key string) string {
 // For text fields the string is clamped to the field's maxLen; for numeric
 // fields it is parsed the same way as WithDefault. For select fields it must be
 // the value of an option, for yes/no fields "true" or "false", and for date
-// fields YYYY-MM-DD or empty; other values are ignored.
+// fields YYYY-MM-DD or empty; other values are ignored. For file fields it is a
+// path, which is shown in its shortest form.
 // If key is not found or the field is not interactive, the call is a no-op.
 // When called before Read, the value replaces the configured default as the
 // initial value of the next Read only.
@@ -1236,14 +1256,14 @@ func (f *Form) layout(cols, rows int) {
 // resize draws the form again for a new terminal size, with the cursor on the
 // active field.
 func (f *Form) resize(w *bufio.Writer, active, cols, rows int) {
-	f.resizeFrom(w, f.view.row(active), active, cols, rows)
+	f.resizeFrom(w, f.view.row(active), 0, active, cols, rows)
 }
 
-// resizeFrom is like resize, but with the cursor on the given row of the view
-// at the start.
-func (f *Form) resizeFrom(w *bufio.Writer, row, active, cols, rows int) {
+// resizeFrom is like resize, but with the cursor on the given row of the view at
+// the start, and an open list of the given width (0 = none).
+func (f *Form) resizeFrom(w *bufio.Writer, row, width, active, cols, rows int) {
 	up := headerLines(f.header) + row
-	fits := cols >= f.cols || max(f.drawnWidth(), f.offsetX+textBlockWidth(f.header)) <= cols
+	fits := cols >= f.cols || max(width, f.drawnWidth(), f.offsetX+textBlockWidth(f.header)) <= cols
 	f.layout(cols, rows)
 	f.scrollTo(active)
 	eraseForResize(w, fits, up, f.offsetY)

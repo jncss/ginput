@@ -1,4 +1,4 @@
-// Package ginput – listBox: the drop-down list of a SelectInput.
+// Package ginput – listBox: the drop-down list of SelectInput and FileInput.
 package ginput
 
 import (
@@ -12,6 +12,19 @@ import (
 // defaultListRows is the number of options shown by WithList(0).
 const defaultListRows = 10
 
+// listField is a field that can open a list.
+type listField interface {
+	formField
+	// openBox returns the list to show.
+	openBox() *listBox
+	// boxKey processes a key that is special in the list of this field, and
+	// reports whether it was.
+	boxKey(b *listBox, key []byte) bool
+	// choose updates the field with the selected option, and reports whether the
+	// list has to be closed. result is keyConfirm, keyNext or keyPrev.
+	choose(b *listBox, result keyResult) bool
+}
+
 // listBox is an open list. Its first row takes the place of the field and shows
 // the filter that the user types; the options that match it are below:
 //
@@ -19,23 +32,40 @@ const defaultListRows = 10
 //	         > Andorra
 //	           France
 type listBox struct {
-	s       *SelectInput
-	initial int      // option selected when the list was opened
+	// drawFirst draws the first row, and returns the column of the cursor, after
+	// the filter, and the width of the row.
+	drawFirst  func(w *bufio.Writer, filter, counter string, cols int) (column, width int)
+	indent     int   // column of the options
+	inputColor Color // of the options
+	maxRows    int   // wanted height
+	maxFilter  int   // columns; -1 = no limit
+	free       bool  // Enter and Tab are also valid when nothing matches
+
+	labels  []string
+	hidden  []bool   // options shown only if the filter starts with a dot; can be nil
+	initial int      // option selected without a filter
 	folded  []string // labels as compared with the filter
+	width   int      // of the widest label
+	note    string   // shown instead of the counter until the next key
+
 	filter  []rune
 	matches []int // indexes of the options that match the filter
 	current int   // selected match
 	top     int   // first visible match
 	height  int   // rows for options; the same for any filter
+	drawn   int   // width of what is on the screen
 }
 
-func newListBox(s *SelectInput, initial int) *listBox {
-	b := &listBox{s: s, initial: initial}
-	for _, o := range s.options {
-		b.folded = append(b.folded, foldText(o.Label))
+// setOptions replaces the options and clears the filter.
+func (b *listBox) setOptions(labels []string, hidden []bool, initial int) {
+	b.labels, b.hidden, b.initial = labels, hidden, initial
+	b.folded, b.width = nil, 0
+	for _, label := range labels {
+		b.folded = append(b.folded, foldText(label))
+		b.width = max(b.width, textWidth(label))
 	}
+	b.filter = nil
 	b.update()
-	return b
 }
 
 // selected returns the index of the selected option, or -1 if none matches.
@@ -53,7 +83,7 @@ func (b *listBox) update() {
 	filter := foldText(string(b.filter))
 	found := false
 	for i, label := range b.folded {
-		if !strings.Contains(label, filter) {
+		if !strings.Contains(label, filter) || b.hidden != nil && b.hidden[i] && !strings.HasPrefix(filter, ".") {
 			continue
 		}
 		best := strings.HasPrefix(label, filter)
@@ -72,10 +102,10 @@ func (b *listBox) move(delta int) {
 	b.current = max(0, min(b.current+delta, len(b.matches)-1))
 }
 
-// typeRune adds r to the filter. A filter wider than all labels cannot match.
+// typeRune adds r to the filter.
 func (b *listBox) typeRune(r rune) {
 	filter := append(b.filter[:len(b.filter):len(b.filter)], r)
-	if r == ' ' && len(b.filter) == 0 || textWidth(string(filter)) > b.s.labelWidth() {
+	if r == ' ' && len(b.filter) == 0 || b.maxFilter >= 0 && textWidth(string(filter)) > b.maxFilter {
 		return
 	}
 	b.filter = filter
@@ -128,7 +158,7 @@ func (b *listBox) key(data []byte) (result keyResult, done bool) {
 		}
 	}
 	// Without matches there is nothing to choose: the list stays open.
-	return result, result != keyNone && len(b.matches) > 0
+	return result, result != keyNone && (len(b.matches) > 0 || b.free)
 }
 
 // draw draws the list starting on the cursor row, and leaves the cursor there,
@@ -137,17 +167,21 @@ func (b *listBox) draw(w *bufio.Writer, cols int) {
 	b.top = min(b.top, b.current, len(b.matches)-b.height)
 	b.top = max(b.top, b.current-b.height+1, 0)
 
-	s, width := b.s, b.s.labelWidth()
 	position := 0
 	if len(b.matches) > 0 {
 		position = b.current + 1
 	}
-	filter := string(b.filter)
-	s.renderBox(w, filter, fmt.Sprintf(" %d/%d", position, len(b.matches)))
-	indent := s.marginLeft + textWidth(s.prompt)
+	counter := fmt.Sprintf(" %d/%d", position, len(b.matches))
+	if b.note != "" {
+		counter = " " + b.note
+	}
+	column, drawn := b.drawFirst(w, string(b.filter), counter, cols)
+	indent, width := b.indent, b.width
 	if cols > 0 { // a long prompt must not hide the options
+		width = min(width, max(cols-2, 1))
 		indent = max(0, min(indent, cols-width-2))
 	}
+	b.drawn = max(drawn, indent+2+width)
 	fmt.Fprint(w, noWrap)
 	for i := b.top; i < b.top+b.height; i++ {
 		fmt.Fprint(w, "\r\n\033[K")
@@ -157,27 +191,46 @@ func (b *listBox) draw(w *bufio.Writer, cols int) {
 		if indent > 0 {
 			fmt.Fprintf(w, "\033[%dC", indent)
 		}
-		label := s.label(b.matches[i])
+		label := cutToWidth(b.labels[b.matches[i]], width)
 		label += strings.Repeat(" ", width-textWidth(label))
 		if i == b.current {
-			colorWrap(w, s.inputColor, "\033[7m> "+label+"\033[27m")
+			colorWrap(w, b.inputColor, "\033[7m> "+label+"\033[27m")
 		} else {
-			colorWrap(w, s.inputColor, "  "+label)
+			colorWrap(w, b.inputColor, "  "+label)
 		}
 	}
 	fmt.Fprint(w, wrap)
 	moveRows(w, -b.height)
-	fmt.Fprintf(w, "\r\033[%dC", s.marginLeft+textWidth(s.prompt)+2+textWidth(filter))
+	fmt.Fprint(w, "\r")
+	if column > 0 {
+		fmt.Fprintf(w, "\033[%dC", column)
+	}
 }
 
 // listHost is what surrounds the field whose list is opened. Rows are counted
 // from the first one that the list can cover.
 type listHost struct {
-	row     func() int    // row of the field
-	headers int           // rows above row 0
-	needed  int           // those of them that must not scroll out of the screen
-	redraw  func()        // draw all from row 0, where the cursor is, and go to the field
-	resize  func(row int) // the same for a new terminal size, with the cursor on row
+	row     func() int // row of the field
+	headers int        // rows above row 0
+	needed  int        // those of them that must not scroll out of the screen
+	redraw  func()     // draw all from row 0, where the cursor is, and go to the field
+	// resize does the same for a new terminal size, with the cursor on row and
+	// an open list of the given width.
+	resize func(row, width int)
+}
+
+// soloHost returns the listHost of a field without a form. render draws it for
+// the current terminal size, and cols is the size for which it was drawn.
+func soloHost(w *bufio.Writer, kr *keyReader, f formField, cols *int, render func()) listHost {
+	return listHost{
+		row:    func() int { return 0 },
+		redraw: render,
+		resize: func(_, width int) {
+			eraseForResize(w, kr.cols >= *cols || max(width, f.drawnWidth()) <= kr.cols, 0, 0)
+			*cols = kr.cols
+			render()
+		},
+	}
 }
 
 // placeList returns the row where a list of want options starts, and how many
@@ -203,12 +256,12 @@ func placeList(row, termRows, headers, needed, want int) (start, height int) {
 // option is chosen. key is the key that opened it, if any. The cursor must be on the
 // field and ends there. While it is open, the list gets all keys. The result is
 // like that of listBox.key.
-func openList(w *bufio.Writer, kr *keyReader, f *selectField, key []byte, host listHost) (keyResult, error) {
-	b := newListBox(f.s, f.current)
+func openList(w *bufio.Writer, kr *keyReader, f listField, key []byte, host listHost) (keyResult, error) {
+	b := f.openBox()
 	start := 0
 	place := func() {
 		row := host.row()
-		start, b.height = placeList(row, kr.rows, host.headers, host.needed, min(f.s.listRows, len(f.s.options)))
+		start, b.height = placeList(row, kr.rows, host.headers, host.needed, b.maxRows)
 		moveRows(w, start-row)
 		fmt.Fprint(w, "\r\033[J")
 		b.top = b.current - b.height/2
@@ -222,21 +275,25 @@ func openList(w *bufio.Writer, kr *keyReader, f *selectField, key []byte, host l
 	for {
 		msg, event := kr.wait(nil)
 		if event == eventResize {
-			host.resize(start)
+			host.resize(start, b.drawn)
 			place()
 			continue
 		}
 		if msg.err != nil {
 			return keyNone, msg.err
 		}
-		result, done := b.key(msg.data)
+		b.note = ""
+		result, done := keyNone, false
+		if !f.boxKey(b, msg.data) {
+			result, done = b.key(msg.data)
+		}
+		if result == keyConfirm || result == keyNext || result == keyPrev {
+			done = done && f.choose(b, result)
+		}
 		if !done {
 			b.draw(w, kr.cols)
 			w.Flush()
 			continue
-		}
-		if result == keyConfirm || result == keyNext || result == keyPrev {
-			f.current = b.selected()
 		}
 		moveRows(w, -start)
 		fmt.Fprint(w, "\r\033[J")
@@ -248,18 +305,18 @@ func openList(w *bufio.Writer, kr *keyReader, f *selectField, key []byte, host l
 
 // openList opens the list of the active field.
 func (f *Form) openList(w *bufio.Writer, kr *keyReader, active int, key []byte) (keyResult, error) {
-	result, err := openList(w, kr, f.entries[active].field.(*selectField), key, listHost{
+	result, err := openList(w, kr, f.entries[active].field.(listField), key, listHost{
 		row:     func() int { return f.view.row(active) },
 		headers: headerLines(f.header),
 		redraw:  func() { f.drawBody(w, active) },
-		resize:  func(row int) { f.resizeFrom(w, row, active, kr.cols, kr.rows) },
+		resize:  func(row, width int) { f.resizeFrom(w, row, width, active, kr.cols, kr.rows) },
 	})
 	return stayAfterEnter(result), err
 }
 
 // openList opens the list of the active field of page p.
 func (mf *MultiForm) openList(w *bufio.Writer, kr *keyReader, p *Page, active int, key []byte) (keyResult, error) {
-	result, err := openList(w, kr, p.form.entries[active].field.(*selectField), key, listHost{
+	result, err := openList(w, kr, p.form.entries[active].field.(listField), key, listHost{
 		row:     func() int { return p.form.view.row(active) },
 		headers: mf.globalHeaderLines() + mf.maxPHLines,
 		needed:  mf.maxPHLines,
@@ -269,7 +326,7 @@ func (mf *MultiForm) openList(w *bufio.Writer, kr *keyReader, p *Page, active in
 			moveRows(w, mf.fieldRow(p, active)-mf.totalRowsFixed())
 			p.form.entries[active].field.fieldRender(w)
 		},
-		resize: func(row int) { mf.resizeFrom(w, p, row, active, kr.cols, kr.rows) },
+		resize: func(row, width int) { mf.resizeFrom(w, p, row, width, active, kr.cols, kr.rows) },
 	})
 	return stayAfterEnter(result), err
 }

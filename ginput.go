@@ -127,13 +127,16 @@ const (
 	keyPrev                // Shift-Tab – move to the previous field (Form only)
 	keyUp                  // ↑ arrow – move to the previous field (Form only)
 	keyDown                // ↓ arrow – move to the next field (Form only)
-	keyOpen                // open the list of a SelectInput
+	keyOpen                // open the list of the field
 )
 
 // Input is a single-line text input field that limits the number of runes
 // the user may enter to a configurable maximum.
 type Input struct {
 	maxLen       int
+	width        int    // columns of the field; 0 = maxLen
+	hint         string // shown after the field, dimmed
+	note         string // shown after the hint
 	prompt       string
 	defaultVal   string
 	mask         rune                    // 0 means no masking
@@ -496,13 +499,32 @@ func (inp *Input) bufWidth(buf []rune) int {
 // which is on the closing bracket if there is one.
 func (inp *Input) visibleLimit() int {
 	if inp.cols <= 0 {
-		return 0
+		return inp.width
 	}
-	return max(inp.cols-inp.marginLeft-textWidth(inp.prompt)-inp.bracketOffset()-1, 1)
+	room := inp.cols - inp.marginLeft - textWidth(inp.prompt) - inp.bracketOffset() - 1
+	after := textWidth(inp.hint)
+	if inp.note != "" {
+		after += 2 + textWidth(inp.note)
+	}
+	if after > 0 {
+		room = max(room-after, min(room, 10)) // the text is more important
+	}
+	if inp.width > 0 {
+		room = min(room, inp.width)
+	}
+	return max(room, 1)
+}
+
+// fieldWidth returns the width of the empty field.
+func (inp *Input) fieldWidth() int {
+	if inp.width > 0 {
+		return inp.width
+	}
+	return inp.maxLen
 }
 
 // window returns the part of buf to show, buf[start:end], which includes the
-// cursor. It is all of buf unless the terminal is too narrow.
+// cursor. It is all of buf unless the field or the terminal is too narrow.
 func (inp *Input) window(buf []rune, cursor int) (start, end int) {
 	limit := inp.visibleLimit()
 	if limit == 0 || inp.bufWidth(buf) <= limit {
@@ -586,7 +608,7 @@ func (inp *Input) redraw(w io.Writer, buf []rune, cursor int) {
 	if inp.showField {
 		// Fill up to maxLen columns. Wide characters use up the fill faster, and
 		// the field only grows when the text itself is wider than that.
-		width := inp.maxLen
+		width := inp.fieldWidth()
 		if limit := inp.visibleLimit(); limit > 0 {
 			width = min(width, limit)
 		}
@@ -606,6 +628,12 @@ func (inp *Input) redraw(w io.Writer, buf []rune, cursor int) {
 	}
 	if inp.inputColor != "" {
 		fmt.Fprint(w, colorReset)
+	}
+	if inp.hint != "" {
+		colorWrap(w, "\033[2m", inp.hint)
+	}
+	if inp.note != "" {
+		fmt.Fprint(w, "  ", inp.note)
 	}
 	fmt.Fprint(w, wrap)
 	inp.moveCursor(w, buf, cursor)

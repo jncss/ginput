@@ -30,6 +30,10 @@ import (
 //
 //	{ "key": "start", "type": "date", "prompt": "Start: ", "format": "DD/MM/YYYY", "min": "today" }
 //
+// JSON example (file, or folder with "type": "folder"):
+//
+//	{ "key": "data", "type": "file", "prompt": "Data: ", "dir": "~/data", "extensions": [".csv", ".json"] }
+//
 // JSON example (label):
 //
 //	{ "type": "label", "key": "status", "prompt": "Status: ", "promptColor": "brightBlack", "text": "ready", "textColor": "green" }
@@ -39,7 +43,7 @@ import (
 //	{ "type": "separator" }
 type FieldDef struct {
 	Key         string   `json:"key"`
-	Type        string   `json:"type"` // "text" (default), "numeric", "select", "bool", "date", "label", or "separator"
+	Type        string   `json:"type"` // "text" (default), "numeric", "select", "bool", "date", "file", "folder", "label", or "separator"
 	Prompt      string   `json:"prompt"`
 	Text        string   `json:"text,omitempty"`      // label: message content
 	TextColor   string   `json:"textColor,omitempty"` // label: ANSI color for message
@@ -53,7 +57,7 @@ type FieldDef struct {
 	Mask        string   `json:"mask"`        // single rune as string; omit or "" for no mask
 	Default     string   `json:"default"`
 	Options     []Option `json:"options,omitempty"`    // select: the choices
-	ListRows    int      `json:"listRows,omitempty"`   // select: open the options as a list with up to this many rows (see WithList)
+	ListRows    int      `json:"listRows,omitempty"`   // select: open the options as a list with up to this many rows (see WithList); file, folder: rows of the list
 	YesLabel    string   `json:"yesLabel,omitempty"`   // bool: text for true (default "Yes")
 	NoLabel     string   `json:"noLabel,omitempty"`    // bool: text for false (default "No")
 	Validators  []string `json:"validators,omitempty"` // validator expressions applied to text fields
@@ -63,7 +67,12 @@ type FieldDef struct {
 	Format      string   `json:"format,omitempty"`     // text: "email", "date" (YYYY-MM-DD) or e.g. "date:DD/MM/YYYY"; date: e.g. "DD/MM/YYYY" (default "YYYY-MM-DD")
 	Min         string   `json:"min,omitempty"`        // date: first date accepted, YYYY-MM-DD or "today"
 	Max         string   `json:"max,omitempty"`        // date: last date accepted
-	Message     string   `json:"message,omitempty"`    // shown when required, minLen, pattern, format, min or max are not met
+	Message     string   `json:"message,omitempty"`    // shown when the value is not accepted, for the reasons above or below
+	Dir         string   `json:"dir,omitempty"`        // file, folder: where the list starts (default: the current directory)
+	Extensions  []string `json:"extensions,omitempty"` // file: accepted endings of the name, e.g. ".csv"
+	New         bool     `json:"new,omitempty"`        // file: accept one that does not exist
+	Hidden      bool     `json:"hidden,omitempty"`     // file, folder: list also those that start with a dot
+	Width       int      `json:"width,omitempty"`      // file, folder: columns of the field (default 40)
 	PromptColor string   `json:"promptColor,omitempty"`
 	InputColor  string   `json:"inputColor,omitempty"`
 	OffsetX     int      `json:"offsetX,omitempty"` // extra left-column margin for this field only
@@ -350,6 +359,38 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 				f.WithFieldOffset(fd.Key, fd.OffsetX)
 			}
 
+		case "file", "folder":
+			fi := NewFile()
+			if fd.Type == "folder" {
+				fi = NewFolder()
+			}
+			fi.WithPrompt(fd.Prompt).WithDefault(fd.Default).WithDir(fd.Dir).WithExtensions(fd.Extensions...).WithMessage(fd.Message)
+			if fd.New {
+				fi.WithNew()
+			}
+			if fd.Hidden {
+				fi.WithHidden()
+			}
+			if fd.ListRows > 0 {
+				fi.WithList(fd.ListRows)
+			}
+			if fd.Width > 0 {
+				fi.WithWidth(fd.Width)
+			}
+			if fd.Brackets {
+				fi.WithBrackets()
+			}
+			if fd.PromptColor != "" {
+				fi.WithPromptColor(parseJSONColor(fd.PromptColor))
+			}
+			if fd.InputColor != "" {
+				fi.WithInputColor(parseJSONColor(fd.InputColor))
+			}
+			f.AddFile(fd.Key, fi)
+			if fd.OffsetX != 0 {
+				f.WithFieldOffset(fd.Key, fd.OffsetX)
+			}
+
 		case "label":
 			lbl := NewLabel(fd.Prompt, fd.Text)
 			if fd.PromptColor != "" {
@@ -367,7 +408,7 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 			f.AddSeparator()
 
 		default:
-			return nil, fmt.Errorf("ginput: field %q: unknown type %q (want \"text\", \"numeric\", \"select\", \"bool\", \"date\", \"label\", or \"separator\")", fd.Key, fd.Type)
+			return nil, fmt.Errorf("ginput: field %q: unknown type %q (want \"text\", \"numeric\", \"select\", \"bool\", \"date\", \"file\", \"folder\", \"label\", or \"separator\")", fd.Key, fd.Type)
 		}
 		if fd.Type == "label" || fd.Type == "separator" {
 			continue

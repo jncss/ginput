@@ -17,21 +17,22 @@ Terminal is put into *raw* mode; all rendering and editing is managed internally
 4. [Numeric field (`NumericInput`)](#numeric-field-numericinput)
 5. [Lists and yes/no (`SelectInput`, `BoolInput`)](#lists-and-yesno-selectinput-boolinput)
 6. [Dates (`DateInput`)](#dates-dateinput)
-7. [Validators](#validators)
-8. [Interactive forms (`Form`)](#interactive-forms-form)
-9. [Field rules](#field-rules)
-10. [Form layout](#form-layout)
-11. [Labels and separators](#labels-and-separators)
-12. [Status line](#status-line)
-13. [Stay-on-form mode and `OnSubmit`](#stay-on-form-mode-and-onsubmit)
-14. [Field callbacks](#field-callbacks)
-15. [JSON-defined forms](#json-defined-forms)
-16. [Persisting form values](#persisting-form-values)
-17. [Color system](#color-system)
-18. [Errors](#errors)
-19. [Multi-page forms (`MultiForm`)](#multi-page-forms-multiform)
-20. [Project structure](#project-structure)
-21. [License](#license)
+7. [Files (`FileInput`)](#files-fileinput)
+8. [Validators](#validators)
+9. [Interactive forms (`Form`)](#interactive-forms-form)
+10. [Field rules](#field-rules)
+11. [Form layout](#form-layout)
+12. [Labels and separators](#labels-and-separators)
+13. [Status line](#status-line)
+14. [Stay-on-form mode and `OnSubmit`](#stay-on-form-mode-and-onsubmit)
+15. [Field callbacks](#field-callbacks)
+16. [JSON-defined forms](#json-defined-forms)
+17. [Persisting form values](#persisting-form-values)
+18. [Color system](#color-system)
+19. [Errors](#errors)
+20. [Multi-page forms (`MultiForm`)](#multi-page-forms-multiform)
+21. [Project structure](#project-structure)
+22. [License](#license)
 
 ---
 
@@ -397,6 +398,82 @@ complete and exists, `GetValue` and the callbacks see an empty value.
 
 ---
 
+## Files (`FileInput`)
+
+`FileInput` is a field for the path of a file or folder. The path can be typed, or
+chosen from a list that shows the contents of a folder:
+
+```
+Data: ~/data/re  1/2
+      > reports/
+        readme.txt
+```
+
+```go
+// Without a form the list is open from the start.
+path, err := ginput.NewFile().WithPrompt("Data: ").WithDir("~/data").Read()
+```
+
+```go
+// In a form. Ctrl-O opens the list, and so does Space if the field is empty.
+form.
+    AddFile("data",   ginput.NewFile().WithPrompt("Data:   ").WithExtensions(".csv", ".json")).
+    AddFile("output", ginput.NewFile().WithPrompt("Output: ").WithNew()).
+    AddFile("backup", ginput.NewFolder().WithPrompt("Backup: "))
+```
+
+```json
+{ "key": "data", "type": "file", "prompt": "Data: ", "dir": "~/data", "extensions": [".csv", ".json"] },
+{ "key": "output", "type": "file", "prompt": "Output: ", "new": true },
+{ "key": "backup", "type": "folder", "prompt": "Backup: " }
+```
+
+The value is always an absolute path, or `""` if the field is empty. The screen
+shows it in a shorter form: relative to the starting folder, or with `~` for the
+home directory. Paths typed by the user can be written in the same way.
+
+A file or folder that does not exist is not accepted: a form stays open and shows a
+message in the status line, and `Read` shows it next to the field.
+
+### Configuration (chainable)
+
+| Method | Description |
+|---|---|
+| `WithDir(dir string)` | Folder where the list starts, and to which typed paths are relative (default: the current directory) |
+| `WithExtensions(extensions ...string)` | Accept and list only files whose name ends in one of them, ignoring case |
+| `WithNew()` | Accept also a file that does not exist, in a folder that does. The program must ask before writing over a file that exists |
+| `WithHidden()` | List always the files that start with a dot |
+| `WithDefault(path string)` | Initial path |
+| `WithWidth(cols int)` | Width of the field (default 40); a longer path scrolls |
+| `WithList(rows int)` | Rows of the list (default 10) |
+| `WithMessage(text string)` | Text shown when the path is not accepted, whatever the reason |
+| `WithBrackets`, `WithPrompt`, `WithPromptColor`, `WithInputColor`, `WithInput`, `WithOutput` | As in the other fields |
+
+### Keys
+
+The field is edited like a [text field](#single-field-input-input). In the list:
+
+| Key | Action |
+|---|---|
+| text, **Backspace**, **Ctrl-U** | Change the filter |
+| **↑** / **↓**, **PageUp** / **PageDown**, **Home** / **End** | Move |
+| **Enter** | Open the folder, or choose the file |
+| **→** or **/** | Open the folder |
+| **←** | Go to the parent folder |
+| **Tab** / **Shift-Tab** | Like Enter, and go to the next / previous field |
+| **Esc** | Close the list without changes |
+| **Ctrl-C** | `ErrInterrupt` |
+
+- To choose a folder, press **Enter** on `./`, which is the folder shown, or
+  **Tab** on another one.
+- With `WithNew`, type the name of the new file and press **Enter** when nothing
+  matches it.
+- Files that start with a dot are listed when the filter does too. Those with
+  control characters in the name are never listed.
+- `OnCtrl('O', …)` takes precedence over opening the list.
+
+---
+
 ## Validators
 
 Validators are `func(rune, []rune) bool` functions passed to `WithValidator`.
@@ -492,6 +569,7 @@ form := ginput.NewForm()
 | `AddSelect(key string, *SelectInput) *Form` | Appends a list to choose from |
 | `AddBool(key string, *BoolInput) *Form` | Appends a yes/no field |
 | `AddDate(key string, *DateInput) *Form` | Appends a date field |
+| `AddFile(key string, *FileInput) *Form` | Appends a field for the path of a file or folder |
 | `AddLabel(key string, *Label) *Form` | Appends a read-only label (see [Labels](#labels-and-separators)) |
 | `AddSeparator() *Form` | Appends a blank separator line |
 | `GetLabel(key string) *Label` | Retrieves a label by key for dynamic updates |
@@ -632,15 +710,18 @@ Define them once and use them in all your forms:
 
 ```go
 var catala = ginput.Messages{
-    Required: "Aquest camp és obligatori",
-    MinLen:   "Calen almenys {min} caràcters",
-    Pattern:  "Format incorrecte",
-    Email:    "Adreça electrònica incorrecta",
-    Date:     "Data incorrecta ({format})",
-    DateMin:  "La data ha de ser {date} o posterior",
-    DateMax:  "La data ha de ser {date} o anterior",
-    Yes:      "Sí",
-    No:       "No",
+    Required:  "Aquest camp és obligatori",
+    MinLen:    "Calen almenys {min} caràcters",
+    Pattern:   "Format incorrecte",
+    Email:     "Adreça electrònica incorrecta",
+    Date:      "Data incorrecta ({format})",
+    DateMin:   "La data ha de ser {date} o posterior",
+    DateMax:   "La data ha de ser {date} o anterior",
+    File:      "El fitxer no existeix",
+    Folder:    "La carpeta no existeix",
+    Extension: "El nom del fitxer ha d'acabar en {extensions}",
+    Yes:       "Sí",
+    No:        "No",
 }
 
 form.WithMessages(catala)
@@ -655,6 +736,9 @@ form.WithMessages(catala)
 | `Date` | `date` | Invalid date ({format}) |
 | `DateMin` | `dateMin` | The date must be {date} or later |
 | `DateMax` | `dateMax` | The date must be {date} or earlier |
+| `File` | `file` | The file does not exist |
+| `Folder` | `folder` | The folder does not exist |
+| `Extension` | `extension` | The name of the file must end in {extensions} |
 | `Yes` | `yes` | Yes |
 | `No` | `no` | No |
 
@@ -1148,19 +1232,25 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | Key | Type | Applies to | Description |
 |---|---|---|---|
 | `key` | string | all fields | Field identifier (required except for labels) |
-| `type` | string | all | `"text"` (default), `"numeric"`, `"select"`, `"bool"`, `"date"`, `"label"`, `"separator"` |
+| `type` | string | all | `"text"` (default), `"numeric"`, `"select"`, `"bool"`, `"date"`, `"file"`, `"folder"`, `"label"`, `"separator"` |
 | `prompt` | string | all except separator | Text before the field |
 | `maxLen` | int | text | Maximum runes (required, ≥ 1) |
 | `maxIntegers` | int | numeric | Max integer digits (≥ 1) |
 | `decimals` | int | numeric | Decimal places (0 = integer) |
 | `negative` | bool | numeric | Allow negative values |
-| `brackets` | bool | text, numeric, date | Surround with `[` `]` |
+| `brackets` | bool | text, numeric, date, file, folder | Surround with `[` `]` |
 | `field` | bool | text | Show empty positions without brackets |
 | `placeholder` | string | text, date | Single character for empty positions (default: a continuous underline; in dates, the letters of the format) |
 | `mask` | string | text | Single character mask (e.g. `"*"`) |
 | `default` | string | all fields | Initial value; for bool `"true"` or `"false"`, for date `"YYYY-MM-DD"` or `"today"`. An invalid date or a value that is not in `options` is ignored |
 | `options` | []option | select | Choices (required): strings, or objects with `value` and `label` |
 | `listRows` | int | select | Lets the user open the options as a [list](#long-lists) with up to this many rows |
+| `listRows` | int | file, folder | Rows of the list (default 10) |
+| `dir` | string | file, folder | Folder where the list starts (default: the current directory) |
+| `extensions` | []string | file | Accepted endings of the name, e.g. `[".csv"]` |
+| `new` | bool | file | Accept also a file that does not exist |
+| `hidden` | bool | file, folder | List always the files that start with a dot |
+| `width` | int | file, folder | Columns of the field (default 40) |
 | `yesLabel`, `noLabel` | string | bool | Texts for true and false (default `"Yes"`, `"No"`) |
 | `validators` | []string | text | Validator expressions (AND-combined) |
 | `required` | bool | all fields | Reject an empty field on submit (see [Field rules](#field-rules)) |
@@ -1169,7 +1259,7 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | `format` | string | text | `"email"`, `"date"` (`YYYY-MM-DD`) or another date format, e.g. `"date:DD/MM/YYYY"` |
 | `format` | string | date | How the date is shown, e.g. `"DD/MM/YYYY"` (default `"YYYY-MM-DD"`) |
 | `min`, `max` | string | date | First and last date accepted: `"YYYY-MM-DD"` or `"today"` |
-| `message` | string | all fields | Shown when `required`, `minLen`, `pattern`, `format`, `min` or `max` is not met |
+| `message` | string | all fields | Shown when the value is not accepted, for `required`, `format`, a file that does not exist… |
 | `promptColor` | string | all except separator | Color for prompt/label prefix |
 | `inputColor` | string | all fields | Color for the editable area |
 | `text` | string | label | Message content |
@@ -1360,6 +1450,7 @@ The same field methods available on `Form` are mirrored on `Page`:
 | `AddSelect(key string, s *SelectInput) *Page` | List to choose from |
 | `AddBool(key string, b *BoolInput) *Page` | Yes/no field |
 | `AddDate(key string, d *DateInput) *Page` | Date field |
+| `AddFile(key string, fi *FileInput) *Page` | Path of a file or folder |
 | `AddLabel(key string, l *Label) *Page` | Read-only label |
 | `AddSeparator() *Page` | Blank separator line |
 | `WithRules(key string, rules ...Rule) *Page` | Conditions to submit the form (see [Field rules](#field-rules)) |
@@ -1684,8 +1775,9 @@ ginput/
 ├── rules.go         ← field rules: Required, MinLen, Pattern, Email, Date, Check
 ├── messages.go      ← Messages: texts shown by the package, to translate them
 ├── choice.go        ← SelectInput + BoolInput
-├── list.go          ← drop-down list of SelectInput
+├── list.go          ← drop-down list of SelectInput and FileInput
 ├── date.go          ← DateInput
+├── file.go          ← FileInput
 ├── form.go          ← Form + Label + status line
 ├── viewport.go      ← scrolling of forms taller than the terminal
 ├── width.go         ← display width of characters (CJK, emoji, combining marks)

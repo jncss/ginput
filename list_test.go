@@ -42,7 +42,7 @@ func TestListKeys(t *testing.T) {
 		{"aaaaaaaaaaaa", 13, []string{"P: < aaaaaaaa > 0/0"}},
 		{"\x1ba\x01" + back, 5, []string{"P: <          > 1/7", "   > Alger", "     Àustria", "     Itàlia"}},
 	} {
-		b := newListBox(s, 0)
+		b := newSelectBox(s, 0)
 		b.height = 3
 		b.update()
 		var out bytes.Buffer
@@ -83,14 +83,14 @@ func TestListClose(t *testing.T) {
 		{"x", "\x1b", keyNone, true},
 		{"x", "\x03", keyInterrupt, true},
 	} {
-		b := newListBox(s, 0)
+		b := newSelectBox(s, 0)
 		b.typeRune([]rune(c.filter)[0])
 		if result, done := b.key([]byte(c.key)); result != c.result || done != c.done {
 			t.Errorf("%q, %q: got %v, %v", c.filter, c.key, result, done)
 		}
 	}
 	for _, key := range []string{"\r", "\t", "\x1b[Z"} { // nothing to choose
-		b := newListBox(s, 0)
+		b := newSelectBox(s, 0)
 		b.typeRune('x')
 		if _, done := b.key([]byte(key)); done {
 			t.Errorf("%q closed a list without matches", key)

@@ -149,8 +149,8 @@ func (p *Page) WithRules(key string, rules ...Rule) *Page {
 	return p
 }
 
-// checkRules returns an error for the first field that has an invalid date or
-// does not meet its rules, or nil.
+// checkRules returns an error for the first field that has an invalid value, such
+// as a date that does not exist, or does not meet its rules, or nil.
 func (f *Form) checkRules() *ValidationError { return f.checkRulesWith(f.messages) }
 
 func (f *Form) checkRulesWith(m Messages) *ValidationError {
