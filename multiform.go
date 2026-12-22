@@ -586,7 +586,13 @@ func (mf *MultiForm) layout(cols, rows int) {
 // resize draws page p again for a new terminal size, with the cursor on the
 // field at index active.
 func (mf *MultiForm) resize(w *bufio.Writer, p *Page, active, cols, rows int) {
-	up := mf.fieldRow(p, active)
+	mf.resizeFrom(w, p, p.form.view.row(active), active, cols, rows)
+}
+
+// resizeFrom is like resize, but with the cursor on the given row of the fields
+// area at the start.
+func (mf *MultiForm) resizeFrom(w *bufio.Writer, p *Page, row, active, cols, rows int) {
+	up := mf.globalHeaderLines() + mf.maxPHLines + row
 	headers := mf.offsetX + max(textBlockWidth(mf.header), textBlockWidth(p.pageHeader))
 	fits := cols >= mf.cols || max(p.form.drawnWidth(), headers) <= cols
 	mf.layout(cols, rows)
@@ -1037,6 +1043,11 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 			prevVal = e.field.fieldValue()
 		}
 		result := e.field.fieldKey(msg.data, w)
+		if result == keyOpen {
+			if result, err = mf.openList(w, kr, p, activeField, msg.data); err != nil {
+				return nil, err
+			}
+		}
 		if e.onChange != nil {
 			if nv := e.field.fieldValue(); nv != prevVal {
 				e.onChange(e.key, nv)

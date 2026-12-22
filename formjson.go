@@ -53,6 +53,7 @@ type FieldDef struct {
 	Mask        string   `json:"mask"`        // single rune as string; omit or "" for no mask
 	Default     string   `json:"default"`
 	Options     []Option `json:"options,omitempty"`    // select: the choices
+	ListRows    int      `json:"listRows,omitempty"`   // select: open the options as a list with up to this many rows (see WithList)
 	YesLabel    string   `json:"yesLabel,omitempty"`   // bool: text for true (default "Yes")
 	NoLabel     string   `json:"noLabel,omitempty"`    // bool: text for false (default "No")
 	Validators  []string `json:"validators,omitempty"` // validator expressions applied to text fields
@@ -307,6 +308,9 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 				}
 				s = NewSelect()
 				s.options = append(s.options, fd.Options...)
+				if fd.ListRows > 0 {
+					s.WithList(fd.ListRows)
+				}
 			} else {
 				b := NewBool()
 				if fd.YesLabel != "" {

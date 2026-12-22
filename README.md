@@ -260,6 +260,7 @@ form.
 |---|---|---|
 | `WithOption(value, label string)` | list | Adds an option that returns `value` and shows `label` |
 | `WithDefault(value string)` / `WithDefault(v bool)` | list / yes/no | Option selected at the start (default: the first one / No) |
+| `WithList(rows int)` | list | Lets the user open the options as a [drop-down list](#long-lists) |
 | `WithLabels(yes, no string)` | yes/no | Texts shown (default `Yes` and `No`) |
 | `WithPrompt`, `WithPromptColor`, `WithInputColor`, `WithInput`, `WithOutput` | both | As in the other fields |
 
@@ -274,6 +275,47 @@ form.
 | **Tab / ↓**, **Shift-Tab / ↑** | Next / previous field; without a form, next / previous option |
 | **Enter** | Confirm |
 | **Ctrl-C** / **Ctrl-D** | `ErrInterrupt` / `ErrEOF` |
+
+### Long lists
+
+With `WithList(rows)` the user can open the options as a list and filter it by
+typing part of a label, ignoring case and accents:
+
+```
+Country: < an      > 1/2
+         > Andorra
+           France
+```
+
+```go
+// In a form: Space opens the list, and so does typing the start of a label.
+form.AddSelect("country", ginput.NewSelect(countries...).WithPrompt("Country: ").WithList(10))
+
+// Without a form the list is open from the start, and Enter returns the option.
+country, err := ginput.NewSelect(countries...).WithPrompt("Country: ").WithList(10).Read()
+```
+
+```json
+{ "key": "country", "type": "select", "prompt": "Country: ", "options": ["Andorra", "France"], "listRows": 10 }
+```
+
+Up to `rows` options are shown at a time (10 if it is 0), or fewer if the terminal
+is too short. A form is covered from the field down while the list is open, and
+drawn again when it is closed. A `▼` after the field tells that it can be opened.
+
+| Key in the list | Action |
+|---|---|
+| text, **Backspace**, **Ctrl-U** | Change the filter |
+| **↑** / **↓**, **PageUp** / **PageDown**, **Home** / **End** | Move |
+| **Enter** | Choose the option and close the list |
+| **Tab** / **Shift-Tab** | Choose the option and go to the next / previous field |
+| **Esc** | Close the list without changes |
+| **Ctrl-C** | `ErrInterrupt` |
+
+While the list is open the other keys of the form, such as the submit key and those
+of `OnFn` and `OnCtrl`, have no effect.
+
+### Required options
 
 An option is always selected. To make the user choose one, start with an empty
 option and make the field required:
@@ -1065,6 +1107,7 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | `mask` | string | text | Single character mask (e.g. `"*"`) |
 | `default` | string | all fields | Initial value; for bool `"true"` or `"false"`, for date `"YYYY-MM-DD"` or `"today"`. An invalid date or a value that is not in `options` is ignored |
 | `options` | []option | select | Choices (required): strings, or objects with `value` and `label` |
+| `listRows` | int | select | Lets the user open the options as a [list](#long-lists) with up to this many rows |
 | `yesLabel`, `noLabel` | string | bool | Texts for true and false (default `"Yes"`, `"No"`) |
 | `validators` | []string | text | Validator expressions (AND-combined) |
 | `required` | bool | all fields | Reject an empty field on submit (see [Field rules](#field-rules)) |
@@ -1557,6 +1600,7 @@ ginput/
 ├── numeric.go       ← NumericInput
 ├── rules.go         ← field rules: Required, MinLen, Pattern, Email, Date, Check
 ├── choice.go        ← SelectInput + BoolInput
+├── list.go          ← drop-down list of SelectInput
 ├── date.go          ← DateInput
 ├── form.go          ← Form + Label + status line
 ├── viewport.go      ← scrolling of forms taller than the terminal

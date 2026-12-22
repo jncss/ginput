@@ -25,8 +25,10 @@
       "fields": [
         { "key": "street",  "prompt": "Street       : ", "maxLen": 50 },
         { "key": "city",    "prompt": "City         : ", "maxLen": 40 },
-        { "key": "country", "prompt": "Country      : ", "type": "select", "default": "Spain",
-          "options": ["Andorra", "France", "Italy", "Portugal", "Spain", { "value": "", "label": "Other" }] },
+        { "key": "country", "prompt": "Country      : ", "type": "select", "default": "Spain", "listRows": 8,
+          "options": ["Andorra", "Austria", "Belgium", "Croatia", "Denmark", "Finland", "France", "Germany", "Greece",
+                      "Ireland", "Italy", "Netherlands", "Norway", "Poland", "Portugal", "Spain", "Sweden",
+                      "Switzerland", "United Kingdom", { "value": "", "label": "Other" }] },
         { "key": "zip",     "prompt": "ZIP code     : ", "maxLen": 10 }
       ]
     },

@@ -110,6 +110,7 @@ const (
 	keyPrev                // Shift-Tab – move to the previous field (Form only)
 	keyUp                  // ↑ arrow – move to the previous field (Form only)
 	keyDown                // ↓ arrow – move to the next field (Form only)
+	keyOpen                // open the list of a SelectInput
 )
 
 // Input is a single-line text input field that limits the number of runes

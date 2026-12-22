@@ -965,6 +965,11 @@ func (f *Form) Read() (map[string]string, error) {
 			prevVal = e.field.fieldValue()
 		}
 		result := e.field.fieldKey(msg.data, w)
+		if result == keyOpen {
+			if result, err = f.openList(w, kr, active, msg.data); err != nil {
+				return nil, err
+			}
+		}
 		if e.onChange != nil {
 			if nv := e.field.fieldValue(); nv != prevVal {
 				e.onChange(e.key, nv)
@@ -1231,7 +1236,13 @@ func (f *Form) layout(cols, rows int) {
 // resize draws the form again for a new terminal size, with the cursor on the
 // active field.
 func (f *Form) resize(w *bufio.Writer, active, cols, rows int) {
-	up := headerLines(f.header) + f.view.row(active)
+	f.resizeFrom(w, f.view.row(active), active, cols, rows)
+}
+
+// resizeFrom is like resize, but with the cursor on the given row of the view
+// at the start.
+func (f *Form) resizeFrom(w *bufio.Writer, row, active, cols, rows int) {
+	up := headerLines(f.header) + row
 	fits := cols >= f.cols || max(f.drawnWidth(), f.offsetX+textBlockWidth(f.header)) <= cols
 	f.layout(cols, rows)
 	f.scrollTo(active)

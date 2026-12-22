@@ -60,6 +60,8 @@ func (o *Option) UnmarshalJSON(data []byte) error {
 //   - Tab / ↓       : next field (in a Form), next option (standalone)
 //   - Shift-Tab / ↑ : previous field (in a Form), previous option (standalone)
 //
+// For long lists, see WithList.
+//
 // There is always an option selected, the first one by default. To make the
 // user choose, add a first option with an empty value and the rule Required.
 type SelectInput struct {
@@ -70,6 +72,7 @@ type SelectInput struct {
 	inputColor  Color
 	in          *os.File
 	out         io.Writer
+	listRows    int                 // options shown when the list is open; 0 = it does not open
 	marginLeft  int                 // left column offset applied by the parent Form
 	normalize   func(string) string // applied to values before looking them up
 	emptyValue  string              // value that Required rejects
@@ -96,6 +99,36 @@ func (s *SelectInput) WithOption(value, label string) *SelectInput {
 // Returns the same *SelectInput so calls can be chained.
 func (s *SelectInput) WithPrompt(prompt string) *SelectInput {
 	s.prompt = prompt
+	return s
+}
+
+// WithList lets the user open the options as a list, below the field, and filter
+// it by typing part of a label. It shows up to rows options at a time (10 if
+// rows is 0), or fewer if the terminal is too short.
+//
+//	Country: < an      > 1/2
+//	         > Andorra
+//	           France
+//
+// In a Form, Space or the start of a label open the list, instead of their usual
+// effect in the field; without a form it is open from the start. Keys in the list:
+//   - text          : filter, ignoring case and accents
+//   - Backspace     : delete the last character of the filter (Ctrl-U: all)
+//   - ↑ / ↓         : previous / next option (wraps)
+//   - PageUp/Down   : previous / next options
+//   - Home / End    : first / last option
+//   - Enter         : choose the option and close the list
+//   - Tab           : the same, and go to the next field (Shift-Tab: previous)
+//   - Esc           : close the list without changes
+//   - Ctrl-C        : return ErrInterrupt
+//
+// While the list is open, the other keys of the form have no effect.
+// Returns the same *SelectInput so calls can be chained.
+func (s *SelectInput) WithList(rows int) *SelectInput {
+	if rows <= 0 {
+		rows = defaultListRows
+	}
+	s.listRows = rows
 	return s
 }
 
@@ -152,28 +185,55 @@ func (s *SelectInput) Read() (string, error) {
 	defer term.Restore(fd, oldState) //nolint:errcheck
 
 	w := bufio.NewWriter(s.out)
-	current := s.defaultIndex()
+	f := &selectField{s: s, current: s.defaultIndex()}
 	kr := newKeyReader(s.in)
 	defer kr.close()
-	s.render(w, current)
+	s.render(w, f.current)
 	w.Flush()
 
+	cols := kr.cols
+	host := listHost{
+		row:    func() int { return 0 },
+		redraw: func() { s.render(w, f.current) },
+		resize: func(int) {
+			eraseForResize(w, kr.cols >= cols || f.drawnWidth() <= kr.cols, 0, 0)
+			cols = kr.cols
+			s.render(w, f.current)
+		},
+	}
+	open := s.listRows > 0 && len(s.options) > 0
 	for {
-		msg, event := kr.wait(nil)
-		if event == eventResize {
-			s.render(w, current)
-			w.Flush()
-			continue
+		var key []byte
+		result := keyOpen
+		if !open {
+			msg, event := kr.wait(nil)
+			if event == eventResize {
+				cols = kr.cols
+				s.render(w, f.current)
+				w.Flush()
+				continue
+			}
+			if msg.err != nil {
+				return "", msg.err
+			}
+			key = msg.data
+			result = s.handleKey(key, &f.current, w)
 		}
-		if msg.err != nil {
-			return "", msg.err
+		open = false
+		if result == keyOpen {
+			if result, err = openList(w, kr, f, key, host); err != nil {
+				return "", err
+			}
+			if result == keyNext || result == keyPrev { // there is no other field
+				result = keyConfirm
+			}
 		}
-		switch s.handleKey(msg.data, &current, w) {
+		switch result {
 		case keyConfirm:
-			s.renderClean(w, current)
+			s.renderClean(w, f.current)
 			fmt.Fprint(w, "\r\n")
 			w.Flush()
-			return s.value(current), nil
+			return s.value(f.current), nil
 		case keyInterrupt:
 			fmt.Fprint(w, "\r\n")
 			w.Flush()
@@ -183,9 +243,9 @@ func (s *SelectInput) Read() (string, error) {
 			w.Flush()
 			return "", ErrEOF
 		case keyDown, keyNext:
-			s.move(w, &current, 1)
+			s.move(w, &f.current, 1)
 		case keyUp, keyPrev:
-			s.move(w, &current, -1)
+			s.move(w, &f.current, -1)
 		}
 		w.Flush()
 	}
@@ -234,6 +294,9 @@ func (s *SelectInput) labelWidth() int {
 // counter returns the position shown after the option, e.g. " 2/5". With one or
 // two options it would not help.
 func (s *SelectInput) counter(i int) string {
+	if s.listRows > 0 {
+		return fmt.Sprintf(" %d/%d ▼", i+1, len(s.options))
+	}
 	if len(s.options) <= 2 {
 		return ""
 	}
@@ -242,16 +305,21 @@ func (s *SelectInput) counter(i int) string {
 
 // render draws the prompt and the current option, with the cursor on its label.
 func (s *SelectInput) render(w *bufio.Writer, current int) {
+	s.renderBox(w, s.label(current), s.counter(current))
+}
+
+// renderBox draws the prompt and the field with the given text and counter, and
+// leaves the cursor at the start of the text.
+func (s *SelectInput) renderBox(w *bufio.Writer, text, counter string) {
 	fmt.Fprint(w, "\r\033[K", noWrap)
 	if s.marginLeft > 0 {
 		fmt.Fprintf(w, "\033[%dC", s.marginLeft)
 	}
 	colorWrap(w, s.promptColor, s.prompt)
-	label := s.label(current)
-	fill := strings.Repeat(" ", s.labelWidth()-textWidth(label))
-	colorWrap(w, s.inputColor, "< \033[4m"+label+fill+"\033[24m >")
-	if c := s.counter(current); c != "" {
-		colorWrap(w, "\033[2m", c)
+	fill := strings.Repeat(" ", s.labelWidth()-textWidth(text))
+	colorWrap(w, s.inputColor, "< \033[4m"+text+fill+"\033[24m >")
+	if counter != "" {
+		colorWrap(w, "\033[2m", counter)
 	}
 	fmt.Fprint(w, wrap)
 	fmt.Fprintf(w, "\r\033[%dC", s.marginLeft+textWidth(s.prompt)+2)
@@ -291,6 +359,11 @@ func (s *SelectInput) find(w *bufio.Writer, current *int, r rune) {
 
 // handleKey processes one key and updates the index of the current option.
 func (s *SelectInput) handleKey(b []byte, current *int, w *bufio.Writer) keyResult {
+	if s.listRows > 0 && len(s.options) > 0 {
+		if r, size := utf8.DecodeRune(b); size == len(b) && unicode.IsPrint(r) {
+			return keyOpen
+		}
+	}
 	switch string(b) {
 	case "\r", "\n":
 		return keyConfirm
@@ -349,7 +422,7 @@ func (f *selectField) fieldSetValue(val string) {
 
 func (f *selectField) drawnWidth() int {
 	last := len(f.s.options) - 1
-	return f.s.marginLeft + textWidth(f.s.prompt) + 4 + f.s.labelWidth() + len(f.s.counter(last))
+	return f.s.marginLeft + textWidth(f.s.prompt) + 4 + f.s.labelWidth() + textWidth(f.s.counter(last))
 }
 
 // ── BoolInput ─────────────────────────────────────────────────────────────────
