@@ -26,6 +26,7 @@ Terminal is put into *raw* mode; all rendering and editing is managed internally
 15. [Errors](#errors)
 16. [Multi-page forms (`MultiForm`)](#multi-page-forms-multiform)
 17. [Project structure](#project-structure)
+18. [License](#license)
 
 ---
 
@@ -1311,3 +1312,9 @@ ginput/
         ├── form.json  ← form definition (header, footer, pages, fields, colors)
         └── main.go    ← load form.json + wire callbacks + Read()
 ```
+
+---
+
+## License
+
+[MIT](LICENSE)
