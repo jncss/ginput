@@ -143,7 +143,7 @@ displayed right-aligned in a fixed-width area.
 
 | Function | Description |
 |---|---|
-| `NewNumeric(maxIntegers, decimals int) *NumericInput` | Up to `maxIntegers` integer digits + `decimals` decimal places |
+| `NewNumeric(maxIntegers, decimals int) *NumericInput` | Up to `maxIntegers` integer digits + `decimals` decimal places (at most 18 digits in total; larger sizes are reduced) |
 
 ### Configuration (chainable)
 
@@ -168,7 +168,7 @@ Returns the formatted value as a string (e.g. `"1234.56"`).
 |---|---|
 | **0–9** | Append digit |
 | **Backspace** | Remove rightmost digit |
-| **-** | Toggle sign (only with `WithNegative`) |
+| **-** | Toggle sign, before or after the digits (only with `WithNegative`) |
 | **Ctrl-U** | Reset to zero |
 | **Enter / Tab / ↓** | Confirm / next field |
 | **Shift-Tab / ↑** | Previous field |
@@ -1278,6 +1278,7 @@ ginput/
 ├── formjson.go      ← NewFormFromJSON / NewFormFromDef
 ├── formvalues.go    ← SaveValues / LoadValues / LoadAndApplyDefaults
 ├── fnkeys.go        ← F1–F12 key sequences
+├── keyreader.go     ← splits terminal input into single keys
 ├── multiform.go     ← MultiForm + Page
 ├── doc/
 │   └── README.md    ← this file

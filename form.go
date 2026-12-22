@@ -15,13 +15,13 @@ import (
 
 // formField is implemented by any interactive field that can be placed in a Form.
 type formField interface {
-	fieldInit()                                                    // reset to configured default
-	fieldRender(w *bufio.Writer)                                   // draw with decorations + position cursor
-	fieldKey(b []byte, pending *[]byte, w *bufio.Writer) keyResult // process a keystroke
-	fieldRenderClean(w *bufio.Writer)                              // draw without decorations
-	fieldValue() string                                            // current value as string
-	fieldSetValue(val string)                                      // set current value programmatically
-	setMarginLeft(n int)                                           // set left column offset
+	fieldInit()                                   // reset to configured default
+	fieldRender(w *bufio.Writer)                  // draw with decorations + position cursor
+	fieldKey(b []byte, w *bufio.Writer) keyResult // process a keystroke
+	fieldRenderClean(w *bufio.Writer)             // draw without decorations
+	fieldValue() string                           // current value as string
+	fieldSetValue(val string)                     // set current value programmatically
+	setMarginLeft(n int)                          // set left column offset
 }
 
 // textField wraps *Input with its editing state, implementing formField.
@@ -61,8 +61,8 @@ func (f *textField) fieldSetValue(val string) {
 	f.cursor = len(runes)
 }
 
-func (f *textField) fieldKey(b []byte, pending *[]byte, w *bufio.Writer) keyResult {
-	return f.inp.handleKey(b, &f.buf, &f.cursor, pending, w)
+func (f *textField) fieldKey(b []byte, w *bufio.Writer) keyResult {
+	return f.inp.handleKey(b, &f.buf, &f.cursor, w)
 }
 
 // formEntry holds the key and field state for one form field.
@@ -77,6 +77,23 @@ type formEntry struct {
 }
 
 // ── Static / read-only form items ────────────────────────────────────────────
+
+// staticKey handles keys for non-editable items. They only receive keys when
+// there is no interactive field to focus, where the form must still be able to
+// be confirmed or cancelled.
+func staticKey(b []byte) keyResult {
+	if len(b) == 1 {
+		switch b[0] {
+		case '\r', '\n':
+			return keyConfirm
+		case byteCtrlC:
+			return keyInterrupt
+		case byteCtrlD:
+			return keyEOF
+		}
+	}
+	return keyNone
+}
 
 // Label is a read-only display item that can be placed in a Form.
 // It shows an optional prompt prefix and a message text, neither editable.
@@ -110,11 +127,11 @@ func (l *Label) WithLabelColor(c Color) *Label { l.labelColor = c; return l }
 func (l *Label) WithTextColor(c Color) *Label { l.textColor = c; return l }
 
 // formField implementation for Label.
-func (l *Label) fieldInit()                                              {}
-func (l *Label) fieldValue() string                                      { return "" }
-func (l *Label) fieldSetValue(val string)                                { l.text = val }
-func (l *Label) fieldKey(_ []byte, _ *[]byte, _ *bufio.Writer) keyResult { return keyNext }
-func (l *Label) setMarginLeft(n int)                                     { l.marginLeft = n }
+func (l *Label) fieldInit()                                   {}
+func (l *Label) fieldValue() string                           { return "" }
+func (l *Label) fieldSetValue(val string)                     { l.text = val }
+func (l *Label) fieldKey(b []byte, _ *bufio.Writer) keyResult { return staticKey(b) }
+func (l *Label) setMarginLeft(n int)                          { l.marginLeft = n }
 func (l *Label) fieldRender(w *bufio.Writer) {
 	fmt.Fprint(w, "\r")
 	if l.marginLeft > 0 {
@@ -141,13 +158,13 @@ func (l *Label) fieldRenderClean(w *bufio.Writer) { l.fieldRender(w) }
 // fields in a Form. It is not editable and is skipped during navigation.
 type separatorField struct{}
 
-func (s *separatorField) fieldInit()                                              {}
-func (s *separatorField) fieldValue() string                                      { return "" }
-func (s *separatorField) fieldSetValue(_ string)                                  {}
-func (s *separatorField) fieldKey(_ []byte, _ *[]byte, _ *bufio.Writer) keyResult { return keyNext }
-func (s *separatorField) setMarginLeft(_ int)                                     {}
-func (s *separatorField) fieldRender(_ *bufio.Writer)                             {}
-func (s *separatorField) fieldRenderClean(_ *bufio.Writer)                        {}
+func (s *separatorField) fieldInit()                                   {}
+func (s *separatorField) fieldValue() string                           { return "" }
+func (s *separatorField) fieldSetValue(_ string)                       {}
+func (s *separatorField) fieldKey(b []byte, _ *bufio.Writer) keyResult { return staticKey(b) }
+func (s *separatorField) setMarginLeft(_ int)                          {}
+func (s *separatorField) fieldRender(_ *bufio.Writer)                  {}
+func (s *separatorField) fieldRenderClean(_ *bufio.Writer)             {}
 
 // Form renders multiple Input fields on consecutive terminal lines and lets
 // the user navigate between them interactively.
@@ -756,36 +773,8 @@ func (f *Form) Read() (map[string]string, error) {
 			w.Flush()
 		}
 	}
-	var pending []byte
-
-	// keyMsg carries one raw read result from the background reader goroutine.
-	type keyMsg struct {
-		data []byte
-		err  error
-	}
-
-	// Launch a dedicated goroutine for blocking reads so we can implement the
-	// status auto-clear timer with time.After instead of SetReadDeadline, which
-	// does not work for terminal file descriptors on Linux.
-	keys := make(chan keyMsg, 1)
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		rb := make([]byte, 16)
-		for {
-			n, readErr := f.in.Read(rb)
-			msg := keyMsg{make([]byte, n), readErr}
-			copy(msg.data, rb[:n])
-			select {
-			case keys <- msg:
-			case <-done:
-				return
-			}
-			if readErr != nil {
-				return
-			}
-		}
-	}()
+	kr := newKeyReader(f.in)
+	defer kr.close()
 
 	for {
 		// Build a timer for the status auto-clear; nil channel never fires.
@@ -802,10 +791,8 @@ func (f *Form) Read() (map[string]string, error) {
 			}
 		}
 
-		var msg keyMsg
-		select {
-		case msg = <-keys:
-		case <-clearTimer:
+		msg, ok := kr.wait(clearTimer)
+		if !ok {
 			f.statusMsg = ""
 			f.statusClearAt = time.Time{}
 			f.updateStatusLine(w, active)
@@ -876,7 +863,7 @@ func (f *Form) Read() (map[string]string, error) {
 		if e.onChange != nil {
 			prevVal = e.field.fieldValue()
 		}
-		result := e.field.fieldKey(msg.data, &pending, w)
+		result := e.field.fieldKey(msg.data, w)
 		if e.onChange != nil {
 			if nv := e.field.fieldValue(); nv != prevVal {
 				e.onChange(e.key, nv)
@@ -962,7 +949,7 @@ func (f *Form) collect() map[string]string {
 	return m
 }
 
-// firstActive returns the index of the first interactive entry.
+// firstActive returns the index of the first interactive entry, or 0 if none.
 func (f *Form) firstActive() int {
 	for i, e := range f.entries {
 		if e.interactive {
@@ -972,14 +959,15 @@ func (f *Form) firstActive() int {
 	return 0
 }
 
-// lastActive returns the index of the last interactive entry.
+// lastActive returns the index of the last interactive entry, or 0 if none
+// (the same entry as firstActive, so that Enter submits a form without fields).
 func (f *Form) lastActive() int {
 	for i := len(f.entries) - 1; i >= 0; i-- {
 		if f.entries[i].interactive {
 			return i
 		}
 	}
-	return len(f.entries) - 1
+	return 0
 }
 
 // nextActive returns the index of the next interactive entry after cur (wrapping).

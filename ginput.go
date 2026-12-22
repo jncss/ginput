@@ -249,17 +249,11 @@ func (inp *Input) WithOutput(w io.Writer) *Input {
 	return inp
 }
 
-// handleKey processes one raw byte sequence for the given mutable state.
-// Any partial UTF-8 multi-byte sequence is preserved in *pending and
-// prepended on the next call. Output is written to w; the caller must flush w.
+// handleKey processes one key, as delivered by keyReader, for the given mutable
+// state. Output is written to w; the caller must flush w.
 // Tab returns keyNext; Shift-Tab (ESC[Z) returns keyPrev.
 // ↑ arrow (ESC[A) returns keyUp; ↓ arrow (ESC[B) returns keyDown.
-func (inp *Input) handleKey(b []byte, buf *[]rune, cursor *int, pending *[]byte, w *bufio.Writer) keyResult {
-	// Prepend any previously accumulated partial sequence.
-	if len(*pending) > 0 {
-		b = append(*pending, b...)
-		*pending = nil
-	}
+func (inp *Input) handleKey(b []byte, buf *[]rune, cursor *int, w *bufio.Writer) keyResult {
 	n := len(b)
 
 	switch {
@@ -358,11 +352,6 @@ func (inp *Input) handleKey(b []byte, buf *[]rune, cursor *int, pending *[]byte,
 	// ── Regular printable character ───────────────────────────────────────────
 	default:
 		if len(*buf) < inp.maxLen {
-			// Accumulate partial UTF-8 multi-byte sequences.
-			if !utf8.FullRune(b) {
-				*pending = append((*pending)[:0], b...)
-				return keyNone
-			}
 			r, size := utf8.DecodeRune(b)
 			if r != utf8.RuneError && size > 0 && r >= 32 {
 				if inp.validator == nil || inp.validator(r, *buf) {
@@ -407,14 +396,14 @@ func (inp *Input) Read() (string, error) {
 	inp.redraw(w, buf, cursor)
 	w.Flush()
 
-	var pending []byte
-	rb := make([]byte, 16)
+	kr := newKeyReader(inp.in)
+	defer kr.close()
 	for {
-		n, err := inp.in.Read(rb)
+		key, err := kr.next()
 		if err != nil {
 			return string(buf), err
 		}
-		switch inp.handleKey(rb[:n], &buf, &cursor, &pending, w) {
+		switch inp.handleKey(key, &buf, &cursor, w) {
 		case keyConfirm:
 			if inp.showField {
 				inp.redrawClean(w, buf)

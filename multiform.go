@@ -633,6 +633,10 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 	for _, p := range mf.pages {
 		p.form.in = mf.in
 		p.form.out = mf.out
+		// A page without entries still needs a row to hold the cursor.
+		if len(p.form.entries) == 0 {
+			p.form.AddSeparator()
+		}
 		for _, e := range p.form.entries {
 			e.field.fieldInit()
 			e.field.setMarginLeft(mf.offsetX + p.form.contentOffsetX + e.offsetX)
@@ -683,31 +687,8 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		w.Flush()
 	}
 
-	var pending []byte
-
-	type keyMsg struct {
-		data []byte
-		err  error
-	}
-	keys := make(chan keyMsg, 1)
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		rb := make([]byte, 16)
-		for {
-			n, readErr := mf.in.Read(rb)
-			msg := keyMsg{make([]byte, n), readErr}
-			copy(msg.data, rb[:n])
-			select {
-			case keys <- msg:
-			case <-done:
-				return
-			}
-			if readErr != nil {
-				return
-			}
-		}
-	}()
+	kr := newKeyReader(mf.in)
+	defer kr.close()
 
 	isEnterSubmit := func() bool {
 		return len(mf.submitSeqs) == 1 && len(mf.submitSeqs[0]) == 1 &&
@@ -793,10 +774,8 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 			}
 		}
 
-		var msg keyMsg
-		select {
-		case msg = <-keys:
-		case <-clearTimer:
+		msg, ok := kr.wait(clearTimer)
+		if !ok {
 			mf.statusMsg = ""
 			mf.statusClearAt = time.Time{}
 			mf.updateStatusLine(w, p, activeField)
@@ -902,7 +881,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		if e.onChange != nil {
 			prevVal = e.field.fieldValue()
 		}
-		result := e.field.fieldKey(msg.data, &pending, w)
+		result := e.field.fieldKey(msg.data, w)
 		if e.onChange != nil {
 			if nv := e.field.fieldValue(); nv != prevVal {
 				e.onChange(e.key, nv)

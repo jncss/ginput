@@ -40,15 +40,33 @@ type NumericInput struct {
 	marginLeft   int // left column offset applied by the parent Form
 }
 
+// maxNumericDigits is the number of decimal digits that always fit in an int64.
+const maxNumericDigits = 18
+
+// numValue is the editing state of a numeric field: the digits without the
+// decimal point, and the sign. The sign is separate so that it can be typed
+// before the first digit, while the digits are still zero.
+type numValue struct {
+	abs int64
+	neg bool
+}
+
 // NewNumeric creates a NumericInput that accepts up to maxIntegers digits
 // before the decimal point and exactly decimals digits after it.
-// maxIntegers must be >= 1; decimals must be >= 0.
+// maxIntegers must be >= 1; decimals must be >= 0. Together they are limited to
+// 18 digits: decimals is reduced to at most 17, then maxIntegers to what is left.
 func NewNumeric(maxIntegers, decimals int) *NumericInput {
 	if maxIntegers < 1 {
 		maxIntegers = 1
 	}
 	if decimals < 0 {
 		decimals = 0
+	}
+	if decimals > maxNumericDigits-1 {
+		decimals = maxNumericDigits - 1
+	}
+	if maxIntegers > maxNumericDigits-decimals {
+		maxIntegers = maxNumericDigits - decimals
 	}
 	return &NumericInput{
 		maxIntegers: maxIntegers,
@@ -137,14 +155,14 @@ func (n *NumericInput) Read() (string, error) {
 	n.render(w, value)
 	w.Flush()
 
-	var pending []byte
-	rb := make([]byte, 16)
+	kr := newKeyReader(n.in)
+	defer kr.close()
 	for {
-		nr, err := n.in.Read(rb)
+		key, err := kr.next()
 		if err != nil {
 			return "", err
 		}
-		switch n.handleKey(rb[:nr], &value, &pending, w) {
+		switch n.handleKey(key, &value, w) {
 		case keyConfirm:
 			n.renderClean(w, value)
 			fmt.Fprint(w, "\r\n")
@@ -200,20 +218,28 @@ func (n *NumericInput) scale() int64 {
 // maxAbsValue is the largest storable absolute value.
 // E.g. maxIntegers=3, decimals=2 → 99999 (represents 999.99).
 func (n *NumericInput) maxAbsValue() int64 {
-	intMax := int64(1)
-	for i := 0; i < n.maxIntegers; i++ {
-		intMax *= 10
+	v := int64(1)
+	for i := 0; i < n.maxIntegers+n.decimals; i++ {
+		v *= 10
 	}
-	intMax-- // e.g. maxIntegers=3 → 999
-	sc := n.scale()
-	return intMax*sc + (sc - 1)
+	return v - 1
 }
 
-// parseDefault converts n.defaultVal to an internal int64 value.
-func (n *NumericInput) parseDefault() int64 {
+// appendDigit returns v*10 + digit, or ok == false if that exceeds max.
+// It never overflows.
+func appendDigit(v, digit, max int64) (result int64, ok bool) {
+	if v > (max-digit)/10 {
+		return v, false
+	}
+	return v*10 + digit, true
+}
+
+// parseDefault converts n.defaultVal to an internal value. Numbers that are too
+// large become the largest value of the field.
+func (n *NumericInput) parseDefault() numValue {
 	s := strings.TrimSpace(n.defaultVal)
 	if s == "" {
-		return 0
+		return numValue{}
 	}
 	neg := false
 	if strings.HasPrefix(s, "-") {
@@ -222,10 +248,13 @@ func (n *NumericInput) parseDefault() int64 {
 	}
 	parts := strings.SplitN(s, ".", 2)
 
+	sc := n.scale()
+	max := n.maxAbsValue()
+	fits := true
 	var intPart int64
 	for _, c := range parts[0] {
-		if c >= '0' && c <= '9' {
-			intPart = intPart*10 + int64(c-'0')
+		if c >= '0' && c <= '9' && fits {
+			intPart, fits = appendDigit(intPart, int64(c-'0'), max/sc)
 		}
 	}
 
@@ -246,25 +275,16 @@ func (n *NumericInput) parseDefault() int64 {
 		}
 	}
 
-	sc := n.scale()
-	v := intPart*sc + decPart
-	max := n.maxAbsValue()
-	if v > max {
-		v = max
+	v := max
+	if fits {
+		v = intPart*sc + decPart
 	}
-	if neg && n.allowNeg {
-		v = -v
-	}
-	return v
+	return numValue{abs: v, neg: neg && n.allowNeg && v != 0}
 }
 
 // formatDisplay formats value as a right-aligned string of exactly fieldWidth() runes.
-func (n *NumericInput) formatDisplay(value int64) string {
-	neg := value < 0
-	abs := value
-	if neg {
-		abs = -abs
-	}
+func (n *NumericInput) formatDisplay(value numValue) string {
+	neg, abs := value.neg, value.abs
 	sc := n.scale()
 	var s string
 	if n.decimals > 0 {
@@ -288,12 +308,9 @@ func (n *NumericInput) formatDisplay(value int64) string {
 
 // formatClean returns the value as a plain decimal string without leading spaces
 // (e.g. "123.45", "-0.50"). Used for the Form result map and standalone Read.
-func (n *NumericInput) formatClean(value int64) string {
-	neg := value < 0
-	abs := value
-	if neg {
-		abs = -abs
-	}
+func (n *NumericInput) formatClean(value numValue) string {
+	abs := value.abs
+	neg := value.neg && abs != 0 // a sign without digits is just zero
 	sc := n.scale()
 	var s string
 	if n.decimals > 0 {
@@ -311,7 +328,7 @@ func (n *NumericInput) formatClean(value int64) string {
 
 // render draws the full field line (prompt + optional brackets + right-aligned value)
 // and positions the terminal cursor at the right edge of the numeric area.
-func (n *NumericInput) render(w *bufio.Writer, value int64) {
+func (n *NumericInput) render(w *bufio.Writer, value numValue) {
 	fmt.Fprint(w, "\r")
 	if n.marginLeft > 0 {
 		fmt.Fprintf(w, "\033[%dC", n.marginLeft)
@@ -341,7 +358,7 @@ func (n *NumericInput) render(w *bufio.Writer, value int64) {
 }
 
 // renderClean draws the field without placeholder decorations or brackets.
-func (n *NumericInput) renderClean(w *bufio.Writer, value int64) {
+func (n *NumericInput) renderClean(w *bufio.Writer, value numValue) {
 	fmt.Fprint(w, "\r")
 	if n.marginLeft > 0 {
 		fmt.Fprintf(w, "\033[%dC", n.marginLeft)
@@ -358,11 +375,7 @@ func (n *NumericInput) renderClean(w *bufio.Writer, value int64) {
 }
 
 // handleKey processes one raw keystroke and updates value.
-func (n *NumericInput) handleKey(b []byte, value *int64, pending *[]byte, w *bufio.Writer) keyResult {
-	if len(*pending) > 0 {
-		b = append(*pending, b...)
-		*pending = nil
-	}
+func (n *NumericInput) handleKey(b []byte, value *numValue, w *bufio.Writer) keyResult {
 	nb := len(b)
 	switch {
 	case nb == 1 && (b[0] == '\r' || b[0] == '\n'):
@@ -370,7 +383,7 @@ func (n *NumericInput) handleKey(b []byte, value *int64, pending *[]byte, w *buf
 	case nb == 1 && b[0] == 3:
 		return keyInterrupt
 	case nb == 1 && b[0] == 4:
-		if *value == 0 {
+		if value.abs == 0 {
 			return keyEOF
 		}
 	case nb == 1 && b[0] == 9:
@@ -382,28 +395,20 @@ func (n *NumericInput) handleKey(b []byte, value *int64, pending *[]byte, w *buf
 	case nb >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'B':
 		return keyDown
 	case nb == 1 && (b[0] == 127 || b[0] == 8): // Backspace
-		*value /= 10
+		if value.abs == 0 {
+			value.neg = false
+		}
+		value.abs /= 10
 		n.render(w, *value)
 	case nb == 1 && b[0] == 21: // Ctrl-U: clear
-		*value = 0
+		*value = numValue{}
 		n.render(w, *value)
 	case nb == 1 && b[0] == '-' && n.allowNeg:
-		*value = -*value
+		value.neg = !value.neg
 		n.render(w, *value)
 	case nb == 1 && b[0] >= '0' && b[0] <= '9':
-		digit := int64(b[0] - '0')
-		var newVal int64
-		if *value < 0 {
-			newVal = *value*10 - digit
-		} else {
-			newVal = *value*10 + digit
-		}
-		abs := newVal
-		if abs < 0 {
-			abs = -abs
-		}
-		if abs <= n.maxAbsValue() {
-			*value = newVal
+		if v, ok := appendDigit(value.abs, int64(b[0]-'0'), n.maxAbsValue()); ok {
+			value.abs = v
 			n.render(w, *value)
 		}
 	}
@@ -415,7 +420,7 @@ func (n *NumericInput) handleKey(b []byte, value *int64, pending *[]byte, w *buf
 // numericField wraps *NumericInput with its mutable state for use inside a Form.
 type numericField struct {
 	n     *NumericInput
-	value int64
+	value numValue
 }
 
 func (f *numericField) fieldInit() {
@@ -426,8 +431,8 @@ func (f *numericField) fieldRender(w *bufio.Writer) {
 	f.n.render(w, f.value)
 }
 
-func (f *numericField) fieldKey(b []byte, pending *[]byte, w *bufio.Writer) keyResult {
-	return f.n.handleKey(b, &f.value, pending, w)
+func (f *numericField) fieldKey(b []byte, w *bufio.Writer) keyResult {
+	return f.n.handleKey(b, &f.value, w)
 }
 
 func (f *numericField) fieldRenderClean(w *bufio.Writer) {
