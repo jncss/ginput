@@ -4,8 +4,6 @@ package ginput
 import (
 	"bufio"
 	"fmt"
-
-	"golang.org/x/term"
 )
 
 // fieldView is the part of a form's entries shown on screen. When all of them
@@ -62,16 +60,6 @@ func fieldRowLimit(entries, termRows, headerRows, otherRows int) int {
 	return max(limit, 1)
 }
 
-// termRowsOrZero returns the row count of the terminal identified by fd, or 0
-// if it cannot be determined.
-func termRowsOrZero(fd int) int {
-	_, rows, err := term.GetSize(fd)
-	if err != nil || rows <= 0 {
-		return 0
-	}
-	return rows
-}
-
 // moveRows moves the terminal cursor n rows down, or up if n is negative.
 func moveRows(w *bufio.Writer, n int) {
 	if n > 0 {
@@ -79,6 +67,44 @@ func moveRows(w *bufio.Writer, n int) {
 	} else if n < 0 {
 		fmt.Fprintf(w, "\033[%dA", -n)
 	}
+}
+
+// setView computes the view for the given number of rows, keeping the scroll
+// position if possible.
+func (f *Form) setView(maxRows int) {
+	top := f.view.top
+	f.view = newFieldView(len(f.entries), maxRows)
+	if f.view.scroll {
+		f.view.top = min(top, len(f.entries)-f.view.height)
+	}
+}
+
+// eraseForResize prepares the screen to draw a form again after a resize, with
+// the cursor up rows below the first row of the form.
+//
+// If no line of the form is wider than the terminal (fits), the form is still
+// where it was and only that part is erased; moving up stops at the top of the
+// screen if the first rows are gone. Otherwise many terminals have split the
+// lines, so the position is unknown and the whole screen is erased.
+func eraseForResize(w *bufio.Writer, fits bool, up, offsetY int) {
+	if fits {
+		moveRows(w, -up)
+		fmt.Fprint(w, "\r\033[J")
+		return
+	}
+	fmt.Fprint(w, "\033[H\033[J")
+	for i := 0; i < offsetY; i++ {
+		fmt.Fprint(w, "\r\n")
+	}
+}
+
+// drawnWidth returns the width of the widest entry.
+func (f *Form) drawnWidth() int {
+	width := 0
+	for _, e := range f.entries {
+		width = max(width, e.field.drawnWidth())
+	}
+	return width
 }
 
 // scrollTo makes entry i visible and reports whether the view moved. It also

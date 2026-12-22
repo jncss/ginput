@@ -6,12 +6,27 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/term"
 )
 
 const (
 	byteCtrlC = 3
 	byteCtrlD = 4
 	byteEsc   = 27
+)
+
+// resizePoll is how often the terminal size is checked while waiting for a key.
+// Polling works on every platform, unlike the SIGWINCH signal.
+const resizePoll = 200 * time.Millisecond
+
+// waitEvent tells why keyReader.wait returned.
+type waitEvent int
+
+const (
+	eventKey     waitEvent = iota // a key or a read error
+	eventTimeout                  // the timeout fired
+	eventResize                   // the terminal has a new size
 )
 
 // typeAhead holds input that was already read from a terminal when a Read
@@ -37,14 +52,19 @@ type keyReader struct {
 	in      *os.File
 	buf     []byte // bytes read but not delivered yet
 	ch      chan keyMsg
-	waiting bool // a background next() is in progress and owns buf
+	waiting bool    // a background next() is in progress and owns buf
+	held    *keyMsg // key received but not returned yet
+
+	fd         int
+	cols, rows int // last known terminal size, 0 if unknown
 }
 
 // newKeyReader returns a reader for in. Call close when done with it.
 func newKeyReader(in *os.File) *keyReader {
 	typeAhead.Lock()
 	defer typeAhead.Unlock()
-	r := &keyReader{in: in, buf: typeAhead.m[in], ch: make(chan keyMsg, 1)}
+	r := &keyReader{in: in, buf: typeAhead.m[in], ch: make(chan keyMsg, 1), fd: int(in.Fd())}
+	r.sizeChanged()
 	delete(typeAhead.m, in)
 	return r
 }
@@ -76,23 +96,51 @@ func (r *keyReader) next() ([]byte, error) {
 	}
 }
 
-// wait returns the next key, or ok == false if timeout fires first. After a
-// timeout the read stays in progress and its key is returned by a later wait.
-// A nil timeout never fires.
-func (r *keyReader) wait(timeout <-chan time.Time) (msg keyMsg, ok bool) {
-	if !r.waiting {
-		r.waiting = true
-		go func() {
-			key, err := r.next()
-			r.ch <- keyMsg{key, err}
-		}()
+// sizeChanged updates the terminal size and reports whether it is different.
+func (r *keyReader) sizeChanged() bool {
+	cols, rows, err := term.GetSize(r.fd)
+	if err != nil { // Windows only reports the size of an output handle
+		cols, rows, err = term.GetSize(int(os.Stdout.Fd()))
 	}
-	select {
-	case msg = <-r.ch:
-		r.waiting = false
-		return msg, true
-	case <-timeout:
-		return keyMsg{}, false
+	if err != nil || cols <= 0 || rows <= 0 || (cols == r.cols && rows == r.rows) {
+		return false
+	}
+	r.cols, r.rows = cols, rows
+	return true
+}
+
+// wait returns the next key, unless timeout fires or the terminal is resized
+// first. In that case the read stays in progress and its key is returned by a
+// later wait. A resize is always reported before a key received after it, so
+// that the key is processed with the screen in order. A nil timeout never fires.
+func (r *keyReader) wait(timeout <-chan time.Time) (keyMsg, waitEvent) {
+	for {
+		if r.sizeChanged() {
+			return keyMsg{}, eventResize
+		}
+		if r.held != nil {
+			msg := *r.held
+			r.held = nil
+			return msg, eventKey
+		}
+		if !r.waiting {
+			r.waiting = true
+			go func() {
+				key, err := r.next()
+				r.ch <- keyMsg{key, err}
+			}()
+		}
+		select {
+		case msg := <-r.ch:
+			r.waiting = false
+			r.held = &msg
+		case <-timeout:
+			if r.sizeChanged() {
+				return keyMsg{}, eventResize
+			}
+			return keyMsg{}, eventTimeout
+		case <-time.After(resizePoll):
+		}
 	}
 }
 

@@ -152,17 +152,22 @@ func (n *NumericInput) Read() (string, error) {
 
 	w := bufio.NewWriter(n.out)
 	value := n.parseDefault()
+	kr := newKeyReader(n.in)
+	defer kr.close()
 	n.render(w, value)
 	w.Flush()
 
-	kr := newKeyReader(n.in)
-	defer kr.close()
 	for {
-		key, err := kr.next()
-		if err != nil {
-			return "", err
+		msg, event := kr.wait(nil)
+		if event == eventResize {
+			n.render(w, value)
+			w.Flush()
+			continue
 		}
-		switch n.handleKey(key, &value, w) {
+		if msg.err != nil {
+			return "", msg.err
+		}
+		switch n.handleKey(msg.data, &value, w) {
 		case keyConfirm:
 			n.renderClean(w, value)
 			fmt.Fprint(w, "\r\n")
@@ -325,7 +330,7 @@ func (n *NumericInput) formatClean(value numValue) string {
 // render draws the full field line (prompt + optional brackets + right-aligned value)
 // and positions the terminal cursor at the right edge of the numeric area.
 func (n *NumericInput) render(w *bufio.Writer, value numValue) {
-	fmt.Fprint(w, "\r")
+	fmt.Fprint(w, "\r\033[K", noWrap)
 	if n.marginLeft > 0 {
 		fmt.Fprintf(w, "\033[%dC", n.marginLeft)
 	}
@@ -344,7 +349,7 @@ func (n *NumericInput) render(w *bufio.Writer, value numValue) {
 	if n.inputColor != "" {
 		fmt.Fprint(w, colorReset)
 	}
-	fmt.Fprint(w, "\033[K")
+	fmt.Fprint(w, wrap)
 	// position cursor at the rightmost digit column
 	col := textWidth(n.prompt) + n.bracketOffset() + n.fieldWidth()
 	fmt.Fprint(w, "\r")
@@ -355,7 +360,7 @@ func (n *NumericInput) render(w *bufio.Writer, value numValue) {
 
 // renderClean draws the field without placeholder decorations or brackets.
 func (n *NumericInput) renderClean(w *bufio.Writer, value numValue) {
-	fmt.Fprint(w, "\r")
+	fmt.Fprint(w, "\r\033[K")
 	if n.marginLeft > 0 {
 		fmt.Fprintf(w, "\033[%dC", n.marginLeft)
 	}
@@ -367,7 +372,6 @@ func (n *NumericInput) renderClean(w *bufio.Writer, value numValue) {
 	if n.inputColor != "" {
 		fmt.Fprint(w, colorReset)
 	}
-	fmt.Fprint(w, "\033[K")
 }
 
 // handleKey processes one raw keystroke and updates value.
@@ -446,4 +450,8 @@ func (f *numericField) fieldSetValue(val string) {
 	f.n.defaultVal = saved
 }
 
-func (f *numericField) setMarginLeft(n int) { f.n.marginLeft = n }
+func (f *numericField) setLayout(marginLeft, _ int) { f.n.marginLeft = marginLeft }
+
+func (f *numericField) drawnWidth() int {
+	return f.n.marginLeft + textWidth(f.n.prompt) + 2*f.n.bracketOffset() + f.n.fieldWidth()
+}

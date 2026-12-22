@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ type testTerm struct {
 	t        *testing.T
 	keyboard *os.File
 	tty      *os.File
-	scr      *screen // output of the last read
+	scr      atomic.Pointer[screen] // output of the last read
 }
 
 func newTestTerm(t *testing.T) *testTerm {
@@ -45,9 +46,11 @@ func newTestTerm(t *testing.T) *testTerm {
 	return &testTerm{t: t, keyboard: keyboard, tty: tty}
 }
 
-func (tt *testTerm) setRows(rows int) {
+func (tt *testTerm) setRows(rows int) { tt.setSize(rows, 80) }
+
+func (tt *testTerm) setSize(rows, cols int) {
 	tt.t.Helper()
-	size := [4]uint16{uint16(rows), 80}
+	size := [4]uint16{uint16(rows), uint16(cols)}
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, tt.keyboard.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&size))); errno != 0 {
 		tt.t.Fatalf("set terminal size: %v", errno)
 	}
@@ -80,9 +83,10 @@ func (s *screen) Write(p []byte) (int, error) {
 
 // output returns everything drawn by the last read.
 func (tt *testTerm) output() string {
-	tt.scr.mu.Lock()
-	defer tt.scr.mu.Unlock()
-	return tt.scr.buf.String()
+	scr := tt.scr.Load()
+	scr.mu.Lock()
+	defer scr.mu.Unlock()
+	return scr.buf.String()
 }
 
 type result struct {
@@ -95,7 +99,7 @@ type result struct {
 // returns the outcome of read. It fails the test if read does not return.
 func (tt *testTerm) run(scr *screen, read func() (any, error), keys ...string) (any, error) {
 	tt.t.Helper()
-	tt.scr = scr
+	tt.scr.Store(scr)
 	done := make(chan result, 1)
 	go func() {
 		var r result

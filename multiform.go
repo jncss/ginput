@@ -189,7 +189,8 @@ type MultiForm struct {
 	fnHandlers   map[int]func(map[string]map[string]string) error
 	ctrlHandlers map[byte]func(map[string]map[string]string) error
 
-	// computed at Read() start for fixed-layout rendering
+	// computed by layout for fixed-layout rendering
+	cols       int // terminal width; 0 = unknown
 	maxPHLines int // max page-header rows across all pages
 	fieldRows  int // rows of the fields area, the same for all pages
 }
@@ -474,8 +475,7 @@ func (mf *MultiForm) fieldRow(p *Page, fieldIdx int) int {
 }
 
 func (mf *MultiForm) printIndented(w *bufio.Writer, c Color, text string) {
-	cols := termColsOrZero(int(mf.in.Fd()))
-	if avail := cols - mf.offsetX; avail > 0 {
+	if avail := mf.cols - mf.offsetX; avail > 0 {
 		lines := strings.Split(text, "\n")
 		for i, line := range lines {
 			lines[i] = truncateLine(line, avail)
@@ -492,16 +492,15 @@ func (mf *MultiForm) printIndented(w *bufio.Writer, c Color, text string) {
 }
 
 func (mf *MultiForm) printStatusContent(w *bufio.Writer) {
-	fmt.Fprint(w, "\r")
+	fmt.Fprint(w, "\r\033[K")
 	if mf.offsetX > 0 {
 		fmt.Fprintf(w, "\033[%dC", mf.offsetX)
 	}
 	msg := mf.statusMsg
-	if cols := termColsOrZero(int(mf.in.Fd())); cols > 0 {
-		msg = truncateLine(msg, cols-mf.offsetX)
+	if mf.cols > 0 {
+		msg = truncateLine(msg, mf.cols-mf.offsetX)
 	}
 	colorWrap(w, mf.statusColor, msg)
-	fmt.Fprint(w, "\033[K")
 }
 
 // updateStatusLine redraws the status line in its fixed position, then
@@ -533,6 +532,52 @@ func (mf *MultiForm) updateStatusLine(w *bufio.Writer, p *Page, activeFieldIdx i
 		fmt.Fprintf(w, "\033[%dB", -dist)
 	}
 	p.form.entries[activeFieldIdx].field.fieldRender(w)
+}
+
+// layout adapts the form to the terminal size (0 = unknown). It computes the
+// maximum page-header rows and field count, so that all pages share the same
+// height. If the terminal is too short, only part of the fields is shown at a
+// time.
+func (mf *MultiForm) layout(cols, rows int) {
+	mf.cols = cols
+	mf.maxPHLines = 0
+	maxFields := 0
+	for _, p := range mf.pages {
+		for _, e := range p.form.entries {
+			e.field.setLayout(mf.offsetX+p.form.contentOffsetX+e.offsetX, cols)
+		}
+		mf.maxPHLines = max(mf.maxPHLines, pageHeaderLines(p))
+		maxFields = max(maxFields, len(p.form.entries))
+	}
+	otherRows := mf.maxPHLines + mf.footerExtraLines() + 1 // 1 for the cursor below the form
+	if mf.mayShowStatus() {
+		otherRows += 2
+	}
+	mf.fieldRows = min(maxFields, fieldRowLimit(maxFields, rows, mf.globalHeaderLines(), otherRows))
+	for _, p := range mf.pages {
+		p.form.setView(mf.fieldRows)
+		p.form.marksOffsetX = mf.offsetX + p.form.contentOffsetX
+	}
+}
+
+// resize draws page p again for a new terminal size, with the cursor on the
+// field at index active.
+func (mf *MultiForm) resize(w *bufio.Writer, p *Page, active, cols, rows int) {
+	up := mf.fieldRow(p, active)
+	headers := mf.offsetX + max(textBlockWidth(mf.header), textBlockWidth(p.pageHeader))
+	fits := cols >= mf.cols || max(p.form.drawnWidth(), headers) <= cols
+	mf.layout(cols, rows)
+	p.form.scrollTo(active)
+	eraseForResize(w, fits, up, mf.offsetY)
+	mf.drawAll(w, p, active)
+}
+
+// drawAll draws the whole form with page p, starting on the cursor row, and
+// leaves the cursor on the field at index target.
+func (mf *MultiForm) drawAll(w *bufio.Writer, p *Page, target int) {
+	mf.renderPage(w, p)
+	moveRows(w, mf.fieldRow(p, target)-mf.totalRowsFixed())
+	p.form.entries[target].field.fieldRender(w)
 }
 
 // ── full-page render ──────────────────────────────────────────────────────────
@@ -669,11 +714,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 
 	w := bufio.NewWriter(mf.out)
 
-	// Apply offsets and init all fields on all pages before rendering.
-	// Also compute fixed-layout dimensions (max page-header rows and max
-	// field count) so all pages share the same viewport height.
-	mf.maxPHLines = 0
-	maxFields := 0
+	// Init all fields on all pages before rendering.
 	for _, p := range mf.pages {
 		p.form.in = mf.in
 		p.form.out = mf.out
@@ -683,27 +724,11 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		}
 		p.form.beginRead()
 		defer p.form.endRead()
-		for _, e := range p.form.entries {
-			e.field.setMarginLeft(mf.offsetX + p.form.contentOffsetX + e.offsetX)
-		}
-		if ph := pageHeaderLines(p); ph > mf.maxPHLines {
-			mf.maxPHLines = ph
-		}
-		if n := len(p.form.entries); n > maxFields {
-			maxFields = n
-		}
 	}
 
-	// If the terminal is too short, only part of the fields is shown at a time.
-	otherRows := mf.maxPHLines + mf.footerExtraLines() + 1 // 1 for the cursor below the form
-	if mf.mayShowStatus() {
-		otherRows += 2
-	}
-	mf.fieldRows = min(maxFields, fieldRowLimit(maxFields, termRowsOrZero(fd), mf.globalHeaderLines(), otherRows))
-	for _, p := range mf.pages {
-		p.form.view = newFieldView(len(p.form.entries), mf.fieldRows)
-		p.form.marksOffsetX = mf.offsetX + p.form.contentOffsetX
-	}
+	kr := newKeyReader(mf.in)
+	defer kr.close()
+	mf.layout(kr.cols, kr.rows)
 
 	// Vertical offset (blank lines above the form).
 	for i := 0; i < mf.offsetY; i++ {
@@ -715,11 +740,7 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 	p := mf.pages[activePage]
 	activeField := p.form.firstActive()
 	p.form.scrollTo(activeField)
-	mf.renderPage(w, p)
-
-	// Move the cursor back up to the first field.
-	moveRows(w, mf.fieldRow(p, activeField)-mf.totalRowsFixed())
-	p.form.entries[activeField].field.fieldRender(w)
+	mf.drawAll(w, p, activeField)
 	w.Flush()
 
 	// Fire onPageChange for the initial page.
@@ -735,9 +756,6 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 		mf.updateStatusLine(w, p, activeField)
 		w.Flush()
 	}
-
-	kr := newKeyReader(mf.in)
-	defer kr.close()
 
 	isEnterSubmit := func() bool {
 		return len(mf.submitSeqs) == 1 && len(mf.submitSeqs[0]) == 1 &&
@@ -894,8 +912,13 @@ func (mf *MultiForm) Read() (map[string]map[string]string, error) {
 			}
 		}
 
-		msg, ok := kr.wait(clearTimer)
-		if !ok {
+		msg, event := kr.wait(clearTimer)
+		if event == eventResize {
+			mf.resize(w, p, activeField, kr.cols, kr.rows)
+			w.Flush()
+			continue
+		}
+		if event == eventTimeout {
 			mf.statusMsg = ""
 			mf.statusClearAt = time.Time{}
 			mf.updateStatusLine(w, p, activeField)

@@ -22,7 +22,8 @@ type formField interface {
 	fieldRenderClean(w *bufio.Writer)             // draw without decorations
 	fieldValue() string                           // current value as string
 	fieldSetValue(val string)                     // set current value programmatically
-	setMarginLeft(n int)                          // set left column offset
+	setLayout(marginLeft, cols int)               // set left column offset and terminal width (0 = unknown)
+	drawnWidth() int                              // columns used on screen, including the margin
 }
 
 // textField wraps *Input with its editing state, implementing formField.
@@ -46,7 +47,17 @@ func (f *textField) fieldInit() {
 func (f *textField) fieldRender(w *bufio.Writer)      { f.inp.redraw(w, f.buf, f.cursor) }
 func (f *textField) fieldRenderClean(w *bufio.Writer) { f.inp.redrawClean(w, f.buf) }
 func (f *textField) fieldValue() string               { return string(f.buf) }
-func (f *textField) setMarginLeft(n int)              { f.inp.marginLeft = n }
+func (f *textField) setLayout(marginLeft, cols int) {
+	f.inp.marginLeft, f.inp.cols = marginLeft, cols
+}
+
+func (f *textField) drawnWidth() int {
+	width := f.inp.bufWidth(f.buf)
+	if f.inp.showField {
+		width = max(width, f.inp.maxLen)
+	}
+	return f.inp.marginLeft + textWidth(f.inp.prompt) + 2*f.inp.bracketOffset() + width
+}
 
 func (f *textField) fieldSetValue(val string) {
 	runes := []rune(val)
@@ -116,7 +127,8 @@ type Label struct {
 	text       string
 	labelColor Color
 	textColor  Color
-	marginLeft int // set by the parent Form via setMarginLeft
+	marginLeft int // set by the parent Form via setLayout
+	cols       int // terminal width; 0 = unknown
 }
 
 // NewLabel creates a Label with the given prefix (label) and message (text).
@@ -143,21 +155,21 @@ func (l *Label) fieldInit()                                   {}
 func (l *Label) fieldValue() string                           { return "" }
 func (l *Label) fieldSetValue(val string)                     { l.text = val }
 func (l *Label) fieldKey(b []byte, _ *bufio.Writer) keyResult { return staticKey(b) }
-func (l *Label) setMarginLeft(n int)                          { l.marginLeft = n }
+func (l *Label) setLayout(marginLeft, cols int)               { l.marginLeft, l.cols = marginLeft, cols }
+func (l *Label) drawnWidth() int                              { return l.marginLeft + textWidth(l.label) + textWidth(l.text) }
 func (l *Label) fieldRender(w *bufio.Writer) {
-	fmt.Fprint(w, "\r")
+	fmt.Fprint(w, "\r\033[K")
 	if l.marginLeft > 0 {
 		fmt.Fprintf(w, "\033[%dC", l.marginLeft)
 	}
 	labelText, msgText := l.label, l.text
-	if cols := termColsOrZero(int(os.Stdout.Fd())); cols > 0 {
-		avail := cols - l.marginLeft
+	if l.cols > 0 {
+		avail := l.cols - l.marginLeft
 		labelText = cutToWidth(labelText, avail)
 		msgText = cutToWidth(msgText, avail-textWidth(labelText))
 	}
 	colorWrap(w, l.labelColor, labelText)
 	colorWrap(w, l.textColor, msgText)
-	fmt.Fprint(w, "\033[K") // erase to end of line so shorter updates don't leave stale text
 }
 func (l *Label) fieldRenderClean(w *bufio.Writer) { l.fieldRender(w) }
 
@@ -169,7 +181,8 @@ func (s *separatorField) fieldInit()                                   {}
 func (s *separatorField) fieldValue() string                           { return "" }
 func (s *separatorField) fieldSetValue(_ string)                       {}
 func (s *separatorField) fieldKey(b []byte, _ *bufio.Writer) keyResult { return staticKey(b) }
-func (s *separatorField) setMarginLeft(_ int)                          {}
+func (s *separatorField) setLayout(_, _ int)                           {}
+func (s *separatorField) drawnWidth() int                              { return 0 }
 func (s *separatorField) fieldRender(_ *bufio.Writer)                  {}
 func (s *separatorField) fieldRenderClean(_ *bufio.Writer)             {}
 
@@ -196,6 +209,7 @@ type Form struct {
 	entries        []*formEntry
 	reading        bool      // Read is running
 	view           fieldView // visible entries, computed when Read starts
+	cols           int       // terminal width; 0 = unknown
 	marksOffsetX   int       // left margin of the hidden-entries rows
 	onSubmit       func(map[string]string) error
 	in             *os.File
@@ -637,16 +651,15 @@ func (f *Form) statusExtraLines() int {
 // The caller is responsible for positioning the cursor on the correct row
 // before calling this helper.
 func (f *Form) printStatusContent(w *bufio.Writer) {
-	fmt.Fprint(w, "\r")
+	fmt.Fprint(w, "\r\033[K")
 	if f.offsetX > 0 {
 		fmt.Fprintf(w, "\033[%dC", f.offsetX)
 	}
 	msg := f.statusMsg
-	if cols := termColsOrZero(int(f.in.Fd())); cols > 0 {
-		msg = truncateLine(msg, cols-f.offsetX)
+	if f.cols > 0 {
+		msg = truncateLine(msg, f.cols-f.offsetX)
 	}
 	colorWrap(w, f.statusColor, msg)
-	fmt.Fprint(w, "\033[K") // erase to end of line so shorter updates clean up stale text
 }
 
 // updateStatusLine moves the cursor from the active field row down to the
@@ -671,8 +684,7 @@ func (f *Form) updateStatusLine(w *bufio.Writer, active int) {
 // It replaces \n with \r\n (required in raw terminal mode).
 // When offsetX is zero it is equivalent to colorWrap.
 func (f *Form) printIndented(w *bufio.Writer, c Color, text string) {
-	cols := termColsOrZero(int(f.in.Fd()))
-	if avail := cols - f.offsetX; avail > 0 {
+	if avail := f.cols - f.offsetX; avail > 0 {
 		lines := strings.Split(text, "\n")
 		for i, line := range lines {
 			lines[i] = truncateLine(line, avail)
@@ -758,18 +770,9 @@ func (f *Form) Read() (map[string]string, error) {
 	f.beginRead()
 	defer f.endRead()
 
-	// Apply margin offsets: form-level + content-level + per-field.
-	for _, e := range f.entries {
-		e.field.setMarginLeft(f.offsetX + f.contentOffsetX + e.offsetX)
-	}
-
-	// If the terminal is too short, only part of the fields is shown at a time.
-	otherRows := f.footerExtraLines() + 1 // 1 for the cursor below the form
-	if f.mayShowStatus() {
-		otherRows += 2
-	}
-	f.view = newFieldView(len(f.entries), fieldRowLimit(len(f.entries), termRowsOrZero(fd), headerLines(f.header), otherRows))
-	f.marksOffsetX = f.offsetX + f.contentOffsetX
+	kr := newKeyReader(f.in)
+	defer kr.close()
+	f.layout(kr.cols, kr.rows)
 	first := f.firstActive()
 	f.scrollTo(first)
 
@@ -778,28 +781,7 @@ func (f *Form) Read() (map[string]string, error) {
 	for i := 0; i < f.offsetY; i++ {
 		fmt.Fprint(w, "\r\n")
 	}
-	// Draw the optional header above the fields.
-	if f.header != "" {
-		f.printIndented(w, f.headerColor, f.header)
-		fmt.Fprint(w, "\r\n")
-		fmt.Fprint(w, "\r\n")
-	}
-	f.drawFields(w)
-	// Draw the optional footer below the fields.
-	if f.footer != "" {
-		fmt.Fprint(w, "\r\n")
-		f.printIndented(w, f.footerColor, f.footer)
-		fmt.Fprint(w, "\r\n")
-	}
-	// Draw the optional status area below the footer.
-	if f.hasStatus {
-		fmt.Fprint(w, "\r\n")
-		f.printStatusContent(w)
-		fmt.Fprint(w, "\r\n")
-	}
-	// Move up to the first interactive field and redraw it.
-	moveRows(w, f.view.row(first)-f.view.rows()-f.footerExtraLines()-f.statusExtraLines())
-	f.entries[first].field.fieldRender(w)
+	f.drawAll(w, first)
 	w.Flush()
 
 	active := first
@@ -811,9 +793,6 @@ func (f *Form) Read() (map[string]string, error) {
 			w.Flush()
 		}
 	}
-	kr := newKeyReader(f.in)
-	defer kr.close()
-
 	// submit handles a submit request. If done is false the form stays open.
 	submit := func() (done bool, results map[string]string, err error) {
 		defer w.Flush()
@@ -858,8 +837,13 @@ func (f *Form) Read() (map[string]string, error) {
 			}
 		}
 
-		msg, ok := kr.wait(clearTimer)
-		if !ok {
+		msg, event := kr.wait(clearTimer)
+		if event == eventResize {
+			f.resize(w, active, kr.cols, kr.rows)
+			w.Flush()
+			continue
+		}
+		if event == eventTimeout {
 			f.statusMsg = ""
 			f.statusClearAt = time.Time{}
 			f.updateStatusLine(w, active)
@@ -1092,6 +1076,7 @@ func (f *Form) finalRender(w *bufio.Writer, active int) {
 // SetValue already gave it a value for this Read.
 func (f *Form) beginRead() {
 	f.reading = true
+	f.view = fieldView{}
 	for _, e := range f.entries {
 		if !e.preset {
 			e.field.fieldInit()
@@ -1169,25 +1154,65 @@ func (f *Form) resetAndStay(w *bufio.Writer, active int) int {
 	return target
 }
 
+// layout adapts the form to the terminal size (0 = unknown). If the terminal is
+// too short, only part of the fields is shown at a time.
+func (f *Form) layout(cols, rows int) {
+	f.cols = cols
+	// Margin offsets: form-level + content-level + per-field.
+	for _, e := range f.entries {
+		e.field.setLayout(f.offsetX+f.contentOffsetX+e.offsetX, cols)
+	}
+	otherRows := f.footerExtraLines() + 1 // 1 for the cursor below the form
+	if f.mayShowStatus() {
+		otherRows += 2
+	}
+	f.setView(fieldRowLimit(len(f.entries), rows, headerLines(f.header), otherRows))
+	f.marksOffsetX = f.offsetX + f.contentOffsetX
+}
+
+// resize draws the form again for a new terminal size, with the cursor on the
+// active field.
+func (f *Form) resize(w *bufio.Writer, active, cols, rows int) {
+	up := headerLines(f.header) + f.view.row(active)
+	fits := cols >= f.cols || max(f.drawnWidth(), f.offsetX+textBlockWidth(f.header)) <= cols
+	f.layout(cols, rows)
+	f.scrollTo(active)
+	eraseForResize(w, fits, up, f.offsetY)
+	f.drawAll(w, active)
+}
+
+// drawAll draws the whole form starting on the cursor row, and leaves the
+// cursor on the target field.
+func (f *Form) drawAll(w *bufio.Writer, target int) {
+	if f.header != "" {
+		f.printIndented(w, f.headerColor, f.header)
+		fmt.Fprint(w, "\r\n\r\n")
+	}
+	f.drawBody(w, target)
+}
+
 // redraw repaints everything below the header, with the cursor on row active,
 // and leaves the cursor on the target field.
 func (f *Form) redraw(w *bufio.Writer, active, target int) {
 	moveRows(w, -f.view.row(active))
 	f.scrollTo(target)
+	f.drawBody(w, target)
+}
+
+// drawBody draws the fields, the footer, and the status area starting on the
+// cursor row, and leaves the cursor on the target field.
+func (f *Form) drawBody(w *bufio.Writer, target int) {
 	f.drawFields(w)
-	// Redraw footer (static content, but must traverse it to reach the status area).
 	if f.footer != "" {
 		fmt.Fprint(w, "\r\n")
 		f.printIndented(w, f.footerColor, f.footer)
 		fmt.Fprint(w, "\r\n")
 	}
-	// Redraw the status line so that a message set by OnSubmit becomes visible.
 	if f.hasStatus {
 		fmt.Fprint(w, "\r\n")
 		f.printStatusContent(w)
 		fmt.Fprint(w, "\r\n")
 	}
-
 	// Move back up to the target field.
 	moveRows(w, f.view.row(target)-f.view.rows()-f.footerExtraLines()-f.statusExtraLines())
 	f.entries[target].field.fieldRender(w)

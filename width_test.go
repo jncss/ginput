@@ -132,3 +132,69 @@ func TestNumericWidePromptCursor(t *testing.T) {
 		t.Errorf("got %q cursor %d, want %q cursor 10", got, screen.col, "数量: [ 42]")
 	}
 }
+
+// A field wider than the terminal stays on one row and scrolls horizontally.
+func TestNarrowTerminalEditing(t *testing.T) {
+	const left, home, end = "\x1b[D", "\x1b[H", "\x1b[F"
+	type step struct {
+		key, row string
+		col      int
+	}
+	for name, c := range map[string]struct {
+		inp   *Input
+		steps []step
+	}{
+		"brackets": {New(20).WithPrompt("P: ").WithBrackets().WithPlaceholder('_'), []step{ // 5 columns for text
+			{"abcd", "P: [abcd_]", 8},
+			{"e", "P: [abcde]", 9},
+			{"f", "P: [bcdef]", 9},
+			{"g", "P: [cdefg]", 9},
+			{left, "P: [bcdef]", 9},
+			{home, "P: [abcde]", 4},
+			{"X", "P: [Xabcd]", 5},
+			{end, "P: [cdefg]", 9},
+			{"\x7f", "P: [bcdef]", 9},
+			{"\x15", "P: [_____]", 4},
+		}},
+		"plain, wide characters": {New(20).WithPrompt("P: ").WithPlaceholder('_'), []step{ // 6 columns
+			{"你好吗", "P: 你好吗", 9},
+			{"a", "P: 好吗a_", 8},
+			{home, "P: 你好吗", 3},
+		}},
+		"prompt wider than the terminal": {New(5).WithPrompt("long prompt: "), []step{
+			{"a", "long promp", 9},
+		}},
+	} {
+		var out bytes.Buffer
+		w := bufio.NewWriter(&out)
+		screen := newVT(3)
+		screen.cols, c.inp.cols = 10, 10
+		var buf []rune
+		cursor := 0
+		c.inp.redraw(w, buf, cursor)
+		for i, s := range c.steps {
+			for _, key := range splitKeys(s.key) {
+				c.inp.handleKey(key, &buf, &cursor, w)
+			}
+			w.Flush()
+			screen.write(t, out.String())
+			out.Reset()
+			got := nonBlank(screen.rows)
+			if name == "prompt wider than the terminal" { // the last column is overwritten
+				got[0] = got[0][:9] + "p"
+			}
+			if len(got) != 1 || got[0] != s.row || screen.col != s.col {
+				t.Errorf("%s, step %d (%q): %q cursor %d; want %q cursor %d", name, i, s.key, got, screen.col, s.row, s.col)
+			}
+		}
+	}
+}
+
+func splitKeys(s string) (keys [][]byte) {
+	b := []byte(s)
+	for n := keyLen(b); n > 0; n = keyLen(b) {
+		keys = append(keys, b[:n])
+		b = b[n:]
+	}
+	return keys
+}

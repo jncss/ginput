@@ -35,7 +35,8 @@ func (tt *testTerm) form(f *Form, keys ...string) (map[string]string, error) {
 	scr := newScreen()
 	f.WithInput(tt.tty).WithOutput(scr)
 	v, err := tt.run(scr, func() (any, error) { return f.Read() }, keys...)
-	return v.(map[string]string), err
+	values, _ := v.(map[string]string)
+	return values, err
 }
 
 func (tt *testTerm) multiForm(mf *MultiForm, keys ...string) (map[string]map[string]string, error) {
@@ -43,7 +44,8 @@ func (tt *testTerm) multiForm(mf *MultiForm, keys ...string) (map[string]map[str
 	scr := newScreen()
 	mf.in, mf.out = tt.tty, scr
 	v, err := tt.run(scr, func() (any, error) { return mf.Read() }, keys...)
-	return v.(map[string]map[string]string), err
+	values, _ := v.(map[string]map[string]string)
+	return values, err
 }
 
 func oneField(key string) *Form {

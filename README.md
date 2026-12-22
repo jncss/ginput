@@ -460,8 +460,15 @@ header scrolls away to leave space for the fields. A form with only labels is
 scrolled with **↑** / **↓** and closed with **Enter**. All this also applies to
 each page of a `MultiForm`.
 
-The terminal height is read when `Read` starts; resizing the terminal while the
-form is open is not supported yet.
+### Resizing the terminal
+
+Forms and single fields adapt when the terminal is resized. A form is drawn
+again in place if it still fits in the new width, and what was above it stays
+on screen. Otherwise the visible screen is cleared and the form is drawn at the
+top, because terminals differ in how they rearrange lines that no longer fit.
+
+A text field wider than the terminal shows only part of the text, which scrolls
+horizontally with the cursor.
 
 ---
 

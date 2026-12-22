@@ -43,6 +43,13 @@ type Color string
 // colorReset is the ANSI escape sequence that resets all SGR attributes.
 const colorReset = "\033[0m"
 
+// While a field is drawn, automatic line wrap is disabled: on a terminal too
+// narrow for it, the field must be cut instead of using more than one row.
+const (
+	noWrap = "\033[?7l"
+	wrap   = "\033[?7h"
+)
+
 // Predefined foreground colors (standard ANSI 16-color palette).
 const (
 	ColorDefault Color = "" // no escape sequence; terminal default
@@ -69,16 +76,6 @@ const (
 
 // Color256 returns the foreground Color for a 256-color palette entry (0–255).
 func Color256(n int) Color { return Color(fmt.Sprintf("\033[38;5;%dm", n)) }
-
-// termColsOrZero returns the column count of the terminal identified by fd,
-// or 0 if the size cannot be determined (e.g. the fd is not a terminal).
-func termColsOrZero(fd int) int {
-	cols, _, err := term.GetSize(fd)
-	if err != nil || cols <= 0 {
-		return 0
-	}
-	return cols
-}
 
 // truncateLine truncates s to at most maxCols terminal columns.
 // If maxCols <= 0 the string is returned unchanged.
@@ -131,6 +128,7 @@ type Input struct {
 	in           *os.File                // input source (default os.Stdin)
 	out          io.Writer               // output destination (default os.Stdout)
 	marginLeft   int                     // left column offset applied by the parent Form
+	cols         int                     // terminal width; 0 = unknown
 }
 
 // New returns an Input that accepts at most maxLen runes.
@@ -290,12 +288,12 @@ func (inp *Input) handleKey(b []byte, buf *[]rune, cursor *int, w *bufio.Writer)
 	// ── Ctrl-A → Home ────────────────────────────────────────────────────────
 	case n == 1 && b[0] == 1:
 		*cursor = 0
-		inp.moveCursor(w, *buf, *cursor)
+		inp.cursorMoved(w, *buf, *cursor)
 
 	// ── Ctrl-E → End ─────────────────────────────────────────────────────────
 	case n == 1 && b[0] == 5:
 		*cursor = len(*buf)
-		inp.moveCursor(w, *buf, *cursor)
+		inp.cursorMoved(w, *buf, *cursor)
 
 	// ── Ctrl-K → kill to end ─────────────────────────────────────────────────
 	case n == 1 && b[0] == 11:
@@ -318,28 +316,28 @@ func (inp *Input) handleKey(b []byte, buf *[]rune, cursor *int, w *bufio.Writer)
 		case 'D': // ← left arrow
 			if *cursor > 0 {
 				*cursor--
-				inp.moveCursor(w, *buf, *cursor)
+				inp.cursorMoved(w, *buf, *cursor)
 			}
 		case 'C': // → right arrow
 			if *cursor < len(*buf) {
 				*cursor++
-				inp.moveCursor(w, *buf, *cursor)
+				inp.cursorMoved(w, *buf, *cursor)
 			}
 		case 'H': // Home (xterm)
 			*cursor = 0
-			inp.moveCursor(w, *buf, *cursor)
+			inp.cursorMoved(w, *buf, *cursor)
 		case 'F': // End (xterm)
 			*cursor = len(*buf)
-			inp.moveCursor(w, *buf, *cursor)
+			inp.cursorMoved(w, *buf, *cursor)
 		case '1': // Home (rxvt: ESC [ 1 ~)
 			if n >= 4 && b[3] == '~' {
 				*cursor = 0
-				inp.moveCursor(w, *buf, *cursor)
+				inp.cursorMoved(w, *buf, *cursor)
 			}
 		case '4': // End (rxvt: ESC [ 4 ~)
 			if n >= 4 && b[3] == '~' {
 				*cursor = len(*buf)
-				inp.moveCursor(w, *buf, *cursor)
+				inp.cursorMoved(w, *buf, *cursor)
 			}
 		case '3': // Delete key: ESC [ 3 ~
 			if n >= 4 && b[3] == '~' && *cursor < len(*buf) {
@@ -391,18 +389,24 @@ func (inp *Input) Read() (string, error) {
 	}
 	cursor := len(buf)
 
-	fmt.Fprint(w, inp.prompt)
+	kr := newKeyReader(inp.in)
+	defer kr.close()
+	inp.cols = kr.cols
 	inp.redraw(w, buf, cursor)
 	w.Flush()
 
-	kr := newKeyReader(inp.in)
-	defer kr.close()
 	for {
-		key, err := kr.next()
-		if err != nil {
-			return string(buf), err
+		msg, event := kr.wait(nil)
+		if event == eventResize {
+			inp.cols = kr.cols
+			inp.redraw(w, buf, cursor)
+			w.Flush()
+			continue
 		}
-		switch inp.handleKey(key, &buf, &cursor, w) {
+		if msg.err != nil {
+			return string(buf), msg.err
+		}
+		switch inp.handleKey(msg.data, &buf, &cursor, w) {
 		case keyConfirm:
 			if inp.showField {
 				inp.redrawClean(w, buf)
@@ -469,6 +473,42 @@ func (inp *Input) bufWidth(buf []rune) int {
 	return textWidth(string(buf))
 }
 
+// visibleLimit returns the number of columns available for the text, or 0 if
+// there is no limit. One column is reserved for the cursor after the text,
+// which is on the closing bracket if there is one.
+func (inp *Input) visibleLimit() int {
+	if inp.cols <= 0 {
+		return 0
+	}
+	return max(inp.cols-inp.marginLeft-textWidth(inp.prompt)-inp.bracketOffset()-1, 1)
+}
+
+// window returns the part of buf to show, buf[start:end], which includes the
+// cursor. It is all of buf unless the terminal is too narrow.
+func (inp *Input) window(buf []rune, cursor int) (start, end int) {
+	limit := inp.visibleLimit()
+	if limit == 0 || inp.bufWidth(buf) <= limit {
+		return 0, len(buf)
+	}
+	for inp.bufWidth(buf[start:cursor]) > limit {
+		start++
+	}
+	end = cursor
+	for end < len(buf) && inp.bufWidth(buf[start:end+1]) <= limit {
+		end++
+	}
+	return start, end
+}
+
+// cursorMoved updates the screen after a change of the cursor position only.
+func (inp *Input) cursorMoved(w io.Writer, buf []rune, cursor int) {
+	if start, end := inp.window(buf, cursor); end-start < len(buf) {
+		inp.redraw(w, buf, cursor) // another part of the text may be visible
+		return
+	}
+	inp.moveCursor(w, buf, cursor)
+}
+
 // bracketOffset returns 1 when brackets are enabled (accounts for the leading '[').
 func (inp *Input) bracketOffset() int {
 	if inp.showBrackets {
@@ -481,7 +521,7 @@ func (inp *Input) bracketOffset() int {
 // without placeholder characters or bracket delimiters.
 // Used on confirmation to remove UI chrome before the final newline.
 func (inp *Input) redrawClean(w io.Writer, buf []rune) {
-	fmt.Fprint(w, "\r")
+	fmt.Fprint(w, "\r\033[K")
 	if inp.marginLeft > 0 {
 		fmt.Fprintf(w, "\033[%dC", inp.marginLeft)
 	}
@@ -499,14 +539,13 @@ func (inp *Input) redrawClean(w io.Writer, buf []rune) {
 	if inp.inputColor != "" {
 		fmt.Fprint(w, colorReset)
 	}
-	fmt.Fprint(w, "\033[K")
 }
 
 // redraw repaints the full input line and repositions the cursor at `cursor`.
 func (inp *Input) redraw(w io.Writer, buf []rune, cursor int) {
 	// Erase first, because the previous text may have been wider. Erasing at the
 	// end would remove the last character of a field that ends at the margin.
-	fmt.Fprint(w, "\r\033[K")
+	fmt.Fprint(w, "\r\033[K", noWrap)
 	if inp.marginLeft > 0 {
 		fmt.Fprintf(w, "\033[%dC", inp.marginLeft)
 	}
@@ -517,17 +556,23 @@ func (inp *Input) redraw(w io.Writer, buf []rune, cursor int) {
 	if inp.showBrackets {
 		fmt.Fprint(w, "[")
 	}
+	start, end := inp.window(buf, cursor)
+	visible := buf[start:end]
 	if inp.mask != 0 {
-		for range buf {
+		for range visible {
 			fmt.Fprintf(w, "%c", inp.mask)
 		}
 	} else {
-		fmt.Fprint(w, string(buf))
+		fmt.Fprint(w, string(visible))
 	}
 	if inp.showField {
 		// Fill up to maxLen columns. Wide characters use up the fill faster, and
 		// the field only grows when the text itself is wider than that.
-		remaining := inp.maxLen - inp.bufWidth(buf)
+		width := inp.maxLen
+		if limit := inp.visibleLimit(); limit > 0 {
+			width = min(width, limit)
+		}
+		remaining := width - inp.bufWidth(visible)
 		if remaining > 0 {
 			if inp.placeholder == 0 {
 				// Default: continuous underline on spaces.
@@ -544,13 +589,15 @@ func (inp *Input) redraw(w io.Writer, buf []rune, cursor int) {
 	if inp.inputColor != "" {
 		fmt.Fprint(w, colorReset)
 	}
+	fmt.Fprint(w, wrap)
 	inp.moveCursor(w, buf, cursor)
 }
 
 // moveCursor positions the terminal cursor on the rune of buf at index cursor.
 func (inp *Input) moveCursor(w io.Writer, buf []rune, cursor int) {
 	fmt.Fprint(w, "\r")
-	total := inp.marginLeft + textWidth(inp.prompt) + inp.bracketOffset() + inp.bufWidth(buf[:cursor])
+	start, _ := inp.window(buf, cursor)
+	total := inp.marginLeft + textWidth(inp.prompt) + inp.bracketOffset() + inp.bufWidth(buf[start:cursor])
 	if total > 0 {
 		fmt.Fprintf(w, "\033[%dC", total)
 	}

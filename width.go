@@ -1,7 +1,10 @@
 // Package ginput – display width of text in terminal columns.
 package ginput
 
-import "unicode"
+import (
+	"strings"
+	"unicode"
+)
 
 // runeWidth returns the number of terminal columns that r occupies: 2 for East
 // Asian wide characters and most emoji, 0 for combining and invisible
@@ -35,6 +38,15 @@ func textWidth(s string) int {
 		w += runeWidth(r)
 	}
 	return w
+}
+
+// textBlockWidth returns the width of the widest line of s.
+func textBlockWidth(s string) int {
+	width := 0
+	for _, line := range strings.Split(s, "\n") {
+		width = max(width, textWidth(line))
+	}
+	return width
 }
 
 // cutToWidth returns the longest prefix of s that fits in cols columns.
