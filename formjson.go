@@ -26,6 +26,10 @@ import (
 //
 //	{ "key": "news", "type": "bool", "prompt": "Newsletter: ", "default": "true", "yesLabel": "Yes", "noLabel": "No" }
 //
+// JSON example (date; the limits and the default are YYYY-MM-DD or "today"):
+//
+//	{ "key": "start", "type": "date", "prompt": "Start: ", "format": "DD/MM/YYYY", "min": "today" }
+//
 // JSON example (label):
 //
 //	{ "type": "label", "key": "status", "prompt": "Status: ", "promptColor": "brightBlack", "text": "ready", "textColor": "green" }
@@ -35,7 +39,7 @@ import (
 //	{ "type": "separator" }
 type FieldDef struct {
 	Key         string   `json:"key"`
-	Type        string   `json:"type"` // "text" (default), "numeric", "select", "bool", "label", or "separator"
+	Type        string   `json:"type"` // "text" (default), "numeric", "select", "bool", "date", "label", or "separator"
 	Prompt      string   `json:"prompt"`
 	Text        string   `json:"text,omitempty"`      // label: message content
 	TextColor   string   `json:"textColor,omitempty"` // label: ANSI color for message
@@ -55,8 +59,10 @@ type FieldDef struct {
 	Required    bool     `json:"required,omitempty"`   // reject an empty field on submit (see the rule Required)
 	MinLen      int      `json:"minLen,omitempty"`     // text: minimum runes, if not empty
 	Pattern     string   `json:"pattern,omitempty"`    // text: regular expression for the whole value
-	Format      string   `json:"format,omitempty"`     // text: "email", "date" (YYYY-MM-DD) or e.g. "date:DD/MM/YYYY"
-	Message     string   `json:"message,omitempty"`    // shown when required, minLen, pattern or format are not met
+	Format      string   `json:"format,omitempty"`     // text: "email", "date" (YYYY-MM-DD) or e.g. "date:DD/MM/YYYY"; date: e.g. "DD/MM/YYYY" (default "YYYY-MM-DD")
+	Min         string   `json:"min,omitempty"`        // date: first date accepted, YYYY-MM-DD or "today"
+	Max         string   `json:"max,omitempty"`        // date: last date accepted
+	Message     string   `json:"message,omitempty"`    // shown when required, minLen, pattern, format, min or max are not met
 	PromptColor string   `json:"promptColor,omitempty"`
 	InputColor  string   `json:"inputColor,omitempty"`
 	OffsetX     int      `json:"offsetX,omitempty"` // extra left-column margin for this field only
@@ -326,6 +332,16 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 				f.WithFieldOffset(fd.Key, fd.OffsetX)
 			}
 
+		case "date":
+			d, err := newDateFromDef(&fd)
+			if err != nil {
+				return nil, fmt.Errorf("ginput: field %q: %w", fd.Key, err)
+			}
+			f.AddDate(fd.Key, d)
+			if fd.OffsetX != 0 {
+				f.WithFieldOffset(fd.Key, fd.OffsetX)
+			}
+
 		case "label":
 			lbl := NewLabel(fd.Prompt, fd.Text)
 			if fd.PromptColor != "" {
@@ -343,7 +359,7 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 			f.AddSeparator()
 
 		default:
-			return nil, fmt.Errorf("ginput: field %q: unknown type %q (want \"text\", \"numeric\", \"select\", \"bool\", \"label\", or \"separator\")", fd.Key, fd.Type)
+			return nil, fmt.Errorf("ginput: field %q: unknown type %q (want \"text\", \"numeric\", \"select\", \"bool\", \"date\", \"label\", or \"separator\")", fd.Key, fd.Type)
 		}
 		if fd.Type == "label" || fd.Type == "separator" {
 			continue
@@ -356,6 +372,53 @@ func NewFormFromDef(def FormDef) (*Form, error) {
 		added.rules = rules
 	}
 	return f, nil
+}
+
+// newDateFromDef builds the *DateInput of a field of type "date".
+func newDateFromDef(fd *FieldDef) (*DateInput, error) {
+	format := fd.Format
+	if format == "" {
+		format = "YYYY-MM-DD"
+	}
+	_, err := parseDateFormat(format)
+	if err != nil {
+		return nil, err
+	}
+	d := NewDate(format).WithPrompt(fd.Prompt).WithMessage(fd.Message)
+	if fd.Brackets {
+		d.WithBrackets()
+	}
+	if fd.Placeholder != "" {
+		r := []rune(fd.Placeholder)
+		if len(r) != 1 {
+			return nil, fmt.Errorf("placeholder must be a single character")
+		}
+		d.WithPlaceholder(r[0])
+	}
+	if fd.Default != "" {
+		// Like in a select, ignore a bad value: it may come from ApplyDefaults.
+		d.defaultVal, _ = parseDateValue(fd.Default)
+	}
+	if fd.Min != "" {
+		if d.min, err = parseDateValue(fd.Min); err != nil {
+			return nil, fmt.Errorf("min: %w", err)
+		}
+	}
+	if fd.Max != "" {
+		if d.max, err = parseDateValue(fd.Max); err != nil {
+			return nil, fmt.Errorf("max: %w", err)
+		}
+	}
+	if d.min != "" && d.max != "" && d.min > d.max {
+		return nil, fmt.Errorf("min is later than max")
+	}
+	if fd.PromptColor != "" {
+		d.WithPromptColor(parseJSONColor(fd.PromptColor))
+	}
+	if fd.InputColor != "" {
+		d.WithInputColor(parseJSONColor(fd.InputColor))
+	}
+	return d, nil
 }
 
 // resolveValidators resolves a slice of validator expressions for the field

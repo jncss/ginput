@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jncss/ginput"
 )
@@ -46,6 +47,7 @@ func main() {
 		Add("last", ginput.New(20).WithPrompt("Last name:  ").WithBrackets()).
 		Add("email", ginput.New(40).WithPrompt("Email:      ").WithBrackets()).
 		Add("pass", ginput.New(32).WithPrompt("Password:   ").WithBrackets().WithMask('*')).
+		AddDate("birth", ginput.NewDate("DD/MM/YYYY").WithPrompt("Birth date: ").WithBrackets().WithMax(time.Now())).
 		AddSelect("lang", ginput.NewSelect().WithPrompt("Language:   ").
 			WithOption("ca", "Català").WithOption("es", "Español").WithOption("en", "English")).
 		AddBool("news", ginput.NewBool().WithPrompt("Newsletter: ")).
@@ -57,8 +59,8 @@ func main() {
 		handleErr(err)
 		return
 	}
-	fmt.Printf("\nWelcome, %s %s! (email: %s, language: %s, newsletter: %s)\n",
-		results["first"], results["last"], results["email"], results["lang"], results["news"])
+	fmt.Printf("\nWelcome, %s %s! (email: %s, born: %s, language: %s, newsletter: %s)\n",
+		results["first"], results["last"], results["email"], results["birth"], results["lang"], results["news"])
 }
 
 func handleErr(err error) {

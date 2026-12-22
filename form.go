@@ -305,6 +305,20 @@ func (f *Form) AddBool(key string, b *BoolInput) *Form {
 	return f.AddSelect(key, b.sel)
 }
 
+// AddDate appends a date field to the form. Its value is written YYYY-MM-DD, or
+// empty. The form cannot be submitted with an invalid date.
+// Returns the same *Form so calls can be chained.
+func (f *Form) AddDate(key string, d *DateInput) *Form {
+	if f.labelColor != "" && d.promptColor == "" {
+		d.WithPromptColor(f.labelColor)
+	}
+	if f.inputColor != "" && d.inputColor == "" {
+		d.WithInputColor(f.inputColor)
+	}
+	f.entries = append(f.entries, &formEntry{key: key, field: &dateField{d: d}, interactive: true})
+	return f
+}
+
 // AddLabel appends a *Label to the form.
 // Labels are displayed but not editable; they are skipped during navigation
 // and do not appear in the results map.
@@ -536,8 +550,8 @@ func (f *Form) GetValue(key string) string {
 // SetValue sets the current runtime value of the named interactive field.
 // For text fields the string is clamped to the field's maxLen; for numeric
 // fields it is parsed the same way as WithDefault. For select fields it must be
-// the value of an option, and for yes/no fields "true" or "false"; other values
-// are ignored.
+// the value of an option, for yes/no fields "true" or "false", and for date
+// fields YYYY-MM-DD or empty; other values are ignored.
 // If key is not found or the field is not interactive, the call is a no-op.
 // When called before Read, the value replaces the configured default as the
 // initial value of the next Read only.
@@ -655,10 +669,18 @@ func (f *Form) mayShowStatus() bool {
 	return f.hasStatus || f.onSubmit != nil || len(f.fnHandlers) > 0 || len(f.ctrlHandlers) > 0 || f.hasFieldCallbacks()
 }
 
-// hasFieldCallbacks reports whether any field has callbacks or rules.
+// fieldChecker is implemented by the fields that can hold a value that must not
+// be submitted, whatever their rules.
+type fieldChecker interface {
+	fieldCheck() (message string) // empty = accepted
+}
+
+// hasFieldCallbacks reports whether any field has callbacks or rules, or checks
+// its own value.
 func (f *Form) hasFieldCallbacks() bool {
 	for _, e := range f.entries {
-		if e.onEnter != nil || e.onExit != nil || e.onChange != nil || len(e.rules) > 0 {
+		_, checks := e.field.(fieldChecker)
+		if checks || e.onEnter != nil || e.onExit != nil || e.onChange != nil || len(e.rules) > 0 {
 			return true
 		}
 	}

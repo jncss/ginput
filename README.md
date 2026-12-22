@@ -16,21 +16,22 @@ Terminal is put into *raw* mode; all rendering and editing is managed internally
 3. [Single-field input (`Input`)](#single-field-input-input)
 4. [Numeric field (`NumericInput`)](#numeric-field-numericinput)
 5. [Lists and yes/no (`SelectInput`, `BoolInput`)](#lists-and-yesno-selectinput-boolinput)
-6. [Validators](#validators)
-7. [Interactive forms (`Form`)](#interactive-forms-form)
-8. [Field rules](#field-rules)
-9. [Form layout](#form-layout)
-10. [Labels and separators](#labels-and-separators)
-11. [Status line](#status-line)
-12. [Stay-on-form mode and `OnSubmit`](#stay-on-form-mode-and-onsubmit)
-13. [Field callbacks](#field-callbacks)
-14. [JSON-defined forms](#json-defined-forms)
-15. [Persisting form values](#persisting-form-values)
-16. [Color system](#color-system)
-17. [Errors](#errors)
-18. [Multi-page forms (`MultiForm`)](#multi-page-forms-multiform)
-19. [Project structure](#project-structure)
-20. [License](#license)
+6. [Dates (`DateInput`)](#dates-dateinput)
+7. [Validators](#validators)
+8. [Interactive forms (`Form`)](#interactive-forms-form)
+9. [Field rules](#field-rules)
+10. [Form layout](#form-layout)
+11. [Labels and separators](#labels-and-separators)
+12. [Status line](#status-line)
+13. [Stay-on-form mode and `OnSubmit`](#stay-on-form-mode-and-onsubmit)
+14. [Field callbacks](#field-callbacks)
+15. [JSON-defined forms](#json-defined-forms)
+16. [Persisting form values](#persisting-form-values)
+17. [Color system](#color-system)
+18. [Errors](#errors)
+19. [Multi-page forms (`MultiForm`)](#multi-page-forms-multiform)
+20. [Project structure](#project-structure)
+21. [License](#license)
 
 ---
 
@@ -285,6 +286,75 @@ form.
 
 ---
 
+## Dates (`DateInput`)
+
+`DateInput` is a field to type a date. The separators are always shown, and only
+the digits are typed:
+
+```
+Birth date: 24/12/YYYY
+```
+
+```go
+date, err := ginput.NewDate("DD/MM/YYYY").
+    WithPrompt("Start: ").
+    WithDefault(time.Now()).
+    Read() // a time.Time, at midnight UTC
+
+if date.IsZero() {
+    // left empty
+}
+```
+
+```go
+// In a form. The value is always "YYYY-MM-DD", or "" if the field is empty.
+form.
+    AddDate("birth", ginput.NewDate("DD/MM/YYYY").WithPrompt("Birth date: ").WithMax(time.Now())).
+    WithRules("birth", ginput.Required())
+```
+
+```json
+{ "key": "start", "type": "date", "prompt": "Start: ", "format": "DD/MM/YYYY",
+  "default": "today", "min": "2026-01-01", "max": "2026-12-31" }
+```
+
+The format is any text with `DD`, `MM` and `YYYY` once each, in any order.
+`NewDate` panics if it is not valid. The format only changes what is shown:
+results, `SetValue`, and dates in JSON use `YYYY-MM-DD`, which sorts by date and
+works in SQL. JSON definitions also accept `"today"`.
+
+A date that is incomplete, does not exist, or is outside the limits is not
+accepted. No [rule](#field-rules) is needed: a form stays open and shows a message
+in the status line, and `Read` shows it next to the field. Until the date is
+complete and exists, `GetValue` and the callbacks see an empty value.
+
+### Configuration (chainable)
+
+| Method | Description |
+|---|---|
+| `WithDefault(t time.Time)` | Initial date (default: empty) |
+| `WithMin(t time.Time)`, `WithMax(t time.Time)` | First and last date accepted |
+| `WithMessage(text string)` | Text shown when the date is not accepted, for example to translate it |
+| `WithPlaceholder(r rune)` | Character for the missing digits (default: the letters of the format) |
+| `WithBrackets()` | Surround with `[` `]` |
+| `WithPrompt`, `WithPromptColor`, `WithInputColor`, `WithInput`, `WithOutput` | As in the other fields |
+
+### Keys
+
+| Key | Action |
+|---|---|
+| **0–9** | Write a digit over the current one |
+| **/** **-** **.** **Space** | Finish the day or month: `3/` is `03/` |
+| **←** / **→**, **Home** / **End** | Move between digits |
+| **Backspace** / **Delete** | Delete the previous / current digit |
+| **Ctrl-U** | Clear the field |
+| **Enter / Tab / ↓** | Confirm / next field |
+| **Shift-Tab / ↑** | Previous field |
+| **Ctrl-C** | `ErrInterrupt` |
+| **Ctrl-D** | `ErrEOF` (only when the field is empty) |
+
+---
+
 ## Validators
 
 Validators are `func(rune, []rune) bool` functions passed to `WithValidator`.
@@ -379,6 +449,7 @@ form := ginput.NewForm()
 | `AddNumeric(key string, *NumericInput) *Form` | Appends a numeric field |
 | `AddSelect(key string, *SelectInput) *Form` | Appends a list to choose from |
 | `AddBool(key string, *BoolInput) *Form` | Appends a yes/no field |
+| `AddDate(key string, *DateInput) *Form` | Appends a date field |
 | `AddLabel(key string, *Label) *Form` | Appends a read-only label (see [Labels](#labels-and-separators)) |
 | `AddSeparator() *Form` | Appends a blank separator line |
 | `GetLabel(key string) *Label` | Retrieves a label by key for dynamic updates |
@@ -475,16 +546,16 @@ form.
     WithRules("name",  ginput.Required().Message("Cal indicar un nom")).
     WithRules("email", ginput.Required(), ginput.Email()).
     WithRules("zip",   ginput.Pattern(`\d{5}`).Message("The ZIP code has 5 digits")).
-    WithRules("birth", ginput.Date("DD/MM/YYYY"))
+    WithRules("start", ginput.Date("DD/MM/YYYY"))
 ```
 
 | Rule | The value must |
 |---|---|
-| `Required()` | Not be empty: some text, a number other than zero, an option with a value, or *yes* |
+| `Required()` | Not be empty: some text, a number other than zero, a date, an option with a value, or *yes* |
 | `MinLen(n int)` | Have at least `n` characters |
 | `Pattern(expr string)` | Match the whole regular expression (panics if it is not valid) |
 | `Email()` | Look like an e-mail address |
-| `Date(format string)` | Be a date that exists, with `DD`, `MM` and `YYYY` in any order |
+| `Date(format string)` | Be a date that exists, with `DD`, `MM` and `YYYY` in any order. For text fields; a [`DateInput`](#dates-dateinput) does not need it |
 | `Check(fn func(string) error)` | Be accepted by `fn`, whose error is shown |
 
 - `.Message(text)` changes the message of any rule, for example to translate it.
@@ -505,7 +576,7 @@ In JSON:
 ```json
 { "key": "name",  "maxLen": 40, "required": true, "minLen": 2 },
 { "key": "email", "maxLen": 60, "format": "email", "message": "Correu incorrecte" },
-{ "key": "birth", "maxLen": 10, "format": "date:DD/MM/YYYY" },
+{ "key": "start", "maxLen": 10, "format": "date:DD/MM/YYYY" },
 { "key": "zip",   "maxLen": 5,  "pattern": "\\d{5}" },
 { "key": "terms", "type": "bool", "required": true, "message": "You must accept the terms" }
 ```
@@ -982,17 +1053,17 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | Key | Type | Applies to | Description |
 |---|---|---|---|
 | `key` | string | all fields | Field identifier (required except for labels) |
-| `type` | string | all | `"text"` (default), `"numeric"`, `"select"`, `"bool"`, `"label"`, `"separator"` |
+| `type` | string | all | `"text"` (default), `"numeric"`, `"select"`, `"bool"`, `"date"`, `"label"`, `"separator"` |
 | `prompt` | string | all except separator | Text before the field |
 | `maxLen` | int | text | Maximum runes (required, ≥ 1) |
 | `maxIntegers` | int | numeric | Max integer digits (≥ 1) |
 | `decimals` | int | numeric | Decimal places (0 = integer) |
 | `negative` | bool | numeric | Allow negative values |
-| `brackets` | bool | text, numeric | Surround with `[` `]` |
+| `brackets` | bool | text, numeric, date | Surround with `[` `]` |
 | `field` | bool | text | Show empty positions without brackets |
-| `placeholder` | string | text | Single character for empty positions (default: a continuous underline) |
+| `placeholder` | string | text, date | Single character for empty positions (default: a continuous underline; in dates, the letters of the format) |
 | `mask` | string | text | Single character mask (e.g. `"*"`) |
-| `default` | string | text, numeric, select, bool | Initial value; for bool `"true"` or `"false"`. A value that is not in `options` is ignored |
+| `default` | string | all fields | Initial value; for bool `"true"` or `"false"`, for date `"YYYY-MM-DD"` or `"today"`. An invalid date or a value that is not in `options` is ignored |
 | `options` | []option | select | Choices (required): strings, or objects with `value` and `label` |
 | `yesLabel`, `noLabel` | string | bool | Texts for true and false (default `"Yes"`, `"No"`) |
 | `validators` | []string | text | Validator expressions (AND-combined) |
@@ -1000,9 +1071,11 @@ After creation, you can still chain `OnSubmit`, `WithStayOnForm`, `Focus`,
 | `minLen` | int | text | Minimum characters, if not empty |
 | `pattern` | string | text | Regular expression for the whole value |
 | `format` | string | text | `"email"`, `"date"` (`YYYY-MM-DD`) or another date format, e.g. `"date:DD/MM/YYYY"` |
-| `message` | string | all fields | Shown when any of the previous four is not met |
+| `format` | string | date | How the date is shown, e.g. `"DD/MM/YYYY"` (default `"YYYY-MM-DD"`) |
+| `min`, `max` | string | date | First and last date accepted: `"YYYY-MM-DD"` or `"today"` |
+| `message` | string | all fields | Shown when `required`, `minLen`, `pattern`, `format`, `min` or `max` is not met |
 | `promptColor` | string | all except separator | Color for prompt/label prefix |
-| `inputColor` | string | text, numeric, select, bool | Color for the editable area |
+| `inputColor` | string | all fields | Color for the editable area |
 | `text` | string | label | Message content |
 | `textColor` | string | label | Color for the message |
 | `offsetX` | int | all except separator | Extra left margin for this field |
@@ -1167,6 +1240,7 @@ The same field methods available on `Form` are mirrored on `Page`:
 | `AddNumeric(key string, n *NumericInput) *Page` | Numeric field |
 | `AddSelect(key string, s *SelectInput) *Page` | List to choose from |
 | `AddBool(key string, b *BoolInput) *Page` | Yes/no field |
+| `AddDate(key string, d *DateInput) *Page` | Date field |
 | `AddLabel(key string, l *Label) *Page` | Read-only label |
 | `AddSeparator() *Page` | Blank separator line |
 | `WithRules(key string, rules ...Rule) *Page` | Conditions to submit the form (see [Field rules](#field-rules)) |
@@ -1483,6 +1557,7 @@ ginput/
 ├── numeric.go       ← NumericInput
 ├── rules.go         ← field rules: Required, MinLen, Pattern, Email, Date, Check
 ├── choice.go        ← SelectInput + BoolInput
+├── date.go          ← DateInput
 ├── form.go          ← Form + Label + status line
 ├── viewport.go      ← scrolling of forms taller than the terminal
 ├── width.go         ← display width of characters (CJK, emoji, combining marks)

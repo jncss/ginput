@@ -14,7 +14,8 @@
       "fields": [
         { "key": "name",  "prompt": "Full name    : ", "maxLen": 40, "required": true },
         { "key": "email", "prompt": "E-mail       : ", "maxLen": 60, "format": "email" },
-        { "key": "phone", "prompt": "Phone        : ", "maxLen": 20 }
+        { "key": "phone", "prompt": "Phone        : ", "maxLen": 20 },
+        { "key": "birth", "prompt": "Birth date   : ", "type": "date", "format": "DD/MM/YYYY", "max": "today" }
       ]
     },
     {

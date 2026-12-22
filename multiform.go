@@ -76,6 +76,14 @@ func (p *Page) AddSelect(key string, s *SelectInput) *Page {
 	return p
 }
 
+// AddDate appends a date field to the page. Its value is written YYYY-MM-DD, or
+// empty. The form cannot be submitted with an invalid date.
+// Returns the same *Page for chaining.
+func (p *Page) AddDate(key string, d *DateInput) *Page {
+	p.form.AddDate(key, d)
+	return p
+}
+
 // AddBool appends a yes/no field to the page. Its value is "true" or "false".
 // Returns the same *Page for chaining.
 func (p *Page) AddBool(key string, b *BoolInput) *Page {

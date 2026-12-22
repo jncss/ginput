@@ -35,7 +35,7 @@ func (r Rule) Message(text string) Rule {
 }
 
 // Required rejects an empty field: a text field without text (or only spaces),
-// a numeric field with zero, a list with an option whose value is empty, or a
+// a numeric field with zero, a date field without a date, a list with an option whose value is empty, or a
 // yes/no field answered no.
 func Required() Rule { return Rule{required: true} }
 
@@ -92,7 +92,8 @@ func Email() Rule {
 }
 
 // Date requires a date that exists, written like format, where DD, MM and YYYY
-// are the day, month and year: "DD/MM/YYYY", "YYYY-MM-DD"…
+// are the day, month and year: "DD/MM/YYYY", "YYYY-MM-DD"… It is for text fields;
+// a DateInput already checks its date.
 func Date(format string) Rule {
 	layout := strings.NewReplacer("YYYY", "2006", "MM", "01", "DD", "02").Replace(format)
 	return optional(func(value string) error {
@@ -155,10 +156,15 @@ func (p *Page) WithRules(key string, rules ...Rule) *Page {
 	return p
 }
 
-// checkRules returns an error for the first field that does not meet its rules,
-// or nil.
+// checkRules returns an error for the first field that has an invalid date or
+// does not meet its rules, or nil.
 func (f *Form) checkRules() *ValidationError {
 	for _, e := range f.entries {
+		if c, ok := e.field.(fieldChecker); ok {
+			if message := c.fieldCheck(); message != "" {
+				return &ValidationError{Field: e.key, Message: message}
+			}
+		}
 		for _, r := range e.rules {
 			if message, ok := r.test(e.field); !ok {
 				return &ValidationError{Field: e.key, Message: message}
@@ -185,17 +191,24 @@ func (fd *FieldDef) rules() ([]Rule, error) {
 	if fd.Required {
 		rules = append(rules, Required())
 	}
-	if isText := fd.Type == "" || fd.Type == "text"; !isText && (fd.MinLen != 0 || fd.Pattern != "" || fd.Format != "") {
-		return nil, fmt.Errorf("ginput: field %q: minLen, pattern and format are only for text fields", fd.Key)
+	isText, isDate := fd.Type == "" || fd.Type == "text", fd.Type == "date"
+	if !isText && (fd.MinLen != 0 || fd.Pattern != "") {
+		return nil, fmt.Errorf("ginput: field %q: minLen and pattern are only for text fields", fd.Key)
 	}
-	if fd.MinLen > fd.MaxLen {
+	if !isText && !isDate && fd.Format != "" {
+		return nil, fmt.Errorf("ginput: field %q: format is only for text and date fields", fd.Key)
+	}
+	if !isDate && (fd.Min != "" || fd.Max != "") {
+		return nil, fmt.Errorf("ginput: field %q: min and max are only for date fields", fd.Key)
+	}
+	if isText && fd.MinLen > fd.MaxLen {
 		return nil, fmt.Errorf("ginput: field %q: minLen is greater than maxLen", fd.Key)
 	}
 	if fd.MinLen > 0 {
 		rules = append(rules, MinLen(fd.MinLen))
 	}
 	switch name, arg, _ := strings.Cut(fd.Format, ":"); {
-	case fd.Format == "":
+	case fd.Format == "" || isDate: // of a date field: see newDateFromDef
 	case fd.Format == "email":
 		rules = append(rules, Email())
 	case fd.Format == "date":
